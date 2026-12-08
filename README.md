@@ -12,10 +12,13 @@ Requires Python 3.12 on Windows.
 
 ```powershell
 uv venv --python 3.12 .venv
-uv pip install --python .venv -e ".[dev,model,live]"
+uv pip install --python .venv -e ".[dev,model,live,clabe]"
 ```
 
-The `model` extra installs `aind-behavior-vr-foraging==1.3.7`. It fills in the camera settings that Canopy doesn't set, using the same defaults Bonsai applies. Without it, those settings come from `camera_rules` in the config. The `live` extra installs pythonnet, which loads the Spinnaker .NET API.
+Extras:
+- `model`: installs `aind-behavior-vr-foraging`, which fills in the camera settings that Canopy doesn't set, using the same defaults Bonsai applies. It isn't pinned. On a rig, the tool uses the version already installed there: leave out `model` when installing into an environment that already has the package. The version used is shown in the UI and saved in each report. Without the package, or if the installed version's rig model doesn't fit, those settings come from `camera_rules` in the config.
+- `live`: installs pythonnet, which loads the Spinnaker .NET API.
+- `clabe`: installs `aind-clabe`, to run the check as a clabe workflow (see [In clabe](#in-clabe)).
 
 Live capture will use the Spinnaker SDK **1.29.0.5** that is already installed on the rigs (through `SpinnakerNET_v140.dll` and pythonnet). Don't install or upgrade the SDK: Bonsai depends on that version.
 
@@ -48,6 +51,32 @@ The server listens on `127.0.0.1` only.
 If Canopy lists a different serial for a position than the camera you assigned, the settings panel warns about it.
 
 Other options: `--port`, `--no-browser`, `--no-canopy`, and `--unassigned` (with `--images`: start with every position unknown, to try the assign flow).
+
+### In clabe
+
+The check also runs as a [clabe](https://github.com/AllenNeuralDynamics/clabe) workflow (install with the `clabe` extra):
+
+```powershell
+uv run clabe run workflows/illumination_check.py
+```
+
+1. **Session:** the rig id is the subject. You enter the experimenter's name.
+2. **Preflight:** fails until Bonsai and SpinView are closed (`capture.camera_programs` in the config). Close them, then Retry.
+3. **Register session:** creates the session folder in `clabe.data_directory` (default `C:/Data`).
+4. **Illumination check:** clabe shows the same page, inside its web UI or in the browser. Check and save each camera, then click **Done**. If a camera wasn't saved or didn't pass, clabe asks whether to go back to the cameras or continue anyway (with a warning).
+
+The reports and a `summary.json` go into `<session folder>/illum-cal/`. The step also returns the summary, so clabe records it with the run. Whatever ends the step (Done, an error or a cancel), the page is stopped and the cameras are closed inside the clabe process, so TriggerMode is restored before anything else runs.
+
+To try it without cameras: `$env:ILLUM_CAL_IMAGES="examples/14D*"; $env:ILLUM_CAL_NO_CANOPY="1"` (add `$env:ILLUM_CAL_UNASSIGNED="1"` to try the assign flow).
+
+The step can be added to another clabe workflow. Run it before Bonsai opens the cameras:
+
+```python
+from illum_cal.clabe_step import illumination_check
+wf.step(illumination_check())     # needs a registered session (writes to its folder)
+```
+
+By default, the page only opens on the rig (`clabe.host: 127.0.0.1`). For testing from another computer, set `clabe.host: 0.0.0.0`. The page has no login, and clabe warns when it is open to the network.
 
 ### Check live camera settings
 
@@ -123,7 +152,7 @@ The cameras clip at 254, not 255, so pixels at 254 count as saturated.
 .venv\Scripts\python -m pytest
 ```
 
-The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
+The clabe step tests need `aind-clabe`, and they are skipped without it. The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
 
 Code is in `src/`, imported as `illum_cal`:
 
@@ -138,4 +167,6 @@ Code is in `src/`, imported as `illum_cal`:
 | `spinnaker.py` | live cameras (Spinnaker .NET via pythonnet): read settings, grab frames, TriggerMode restore |
 | `settings_check.py` | compares settings: Canopy vs the doc's rules vs the live camera |
 | `server.py`, `static/index.html` | the browser UI (standard-library HTTP server, one HTML page) |
+| `launch.py` | sets up the check (Canopy lookup, live cameras or images) for `serve` and clabe |
+| `clabe_step.py` | the clabe step (`illumination_check`); `workflows/illumination_check.py` is the standalone workflow |
 | `cli.py` | the `illum-cal` command |

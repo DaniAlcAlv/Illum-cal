@@ -1,4 +1,4 @@
-"""Save results to results/<rig>/<YYYY-MM-DD>/.
+"""Save results to results/<rig>/<YYYY-MM-DD>/ (or straight into a clabe session folder).
 
 Every attempt is kept: <Rig>-<Position>_<HHMMSS>.bmp / _hist.png / .json.
 Each report includes the camera's expected Canopy settings (`canopy_settings`),
@@ -59,10 +59,11 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
                 canopy_info: dict[str, Any] | None = None,
                 assignment: dict[str, Any] | None = None,
                 warnings: list[str] | None = None,
-                now: datetime | None = None) -> Path:
-    """Write image, histogram plot and JSON report; return the JSON path."""
+                now: datetime | None = None, subdirs: bool = True) -> Path:
+    """Write image, histogram plot and JSON report; return the JSON path.
+    subdirs=False writes straight into results_dir (e.g. a clabe session folder)."""
     now = now or datetime.now()
-    out = results_dir / rig / now.strftime("%Y-%m-%d")
+    out = results_dir / rig / now.strftime("%Y-%m-%d") if subdirs else results_dir
     out.mkdir(parents=True, exist_ok=True)
     stem = f"{rig}-{target.position}_{now.strftime('%H%M%S')}"
 

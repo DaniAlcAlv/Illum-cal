@@ -83,3 +83,22 @@ def test_unknown_rig_is_an_error(cfg):
     server = FakeServer(files=[])
     with pytest.raises(CanopyError, match="no config"):
         get_rig_cameras(cfg, "TEST.9-Z", CanopyClient("http://fake", "dev", transport=server))
+
+
+def test_defaults_from_installed_model_version(cfg):
+    pytest.importorskip("aind_behavior_vr_foraging")
+    from importlib.metadata import version
+    rc = get_rig_cameras(cfg, "TEST.1-A", CanopyClient("http://fake", "dev", transport=FakeServer()))
+    assert rc.defaults_source == f"aind-behavior-vr-foraging {version('aind-behavior-vr-foraging')}"
+
+
+def test_incompatible_model_version_falls_back_to_rules(cfg, monkeypatch):
+    import illum_cal.canopy as canopy
+
+    def broken(*a, **k):
+        raise KeyError("triggered_camera_controller")
+    monkeypatch.setattr(canopy, "model_defaults", broken)
+    rc = get_rig_cameras(cfg, "TEST.1-A", CanopyClient("http://fake", "dev", transport=FakeServer()))
+    assert rc.defaults_source.startswith("config camera_rules (aind-behavior-vr-foraging")
+    assert any("KeyError" in p for p in rc.problems)
+    assert rc.cameras["FaceCamera"]["exposure"] == 1000

@@ -97,13 +97,12 @@ class SpinnakerSystem:
         """Serials of connected cameras (transport layer only; nothing is opened)."""
         out = []
         cl = self.camera_list()
+        # No Dispose here: the list hands out the same camera objects that
+        # get() returns later; they are released when the list is cleared (close).
         for i in range(cl.Count):
             cam = cl.GetByIndex(i)
-            try:
-                node = cam.GetTLDeviceNodeMap().GetNode[self.sdk["IString"]]("DeviceSerialNumber")
-                out.append(str(node.Value) if node is not None else "?")
-            finally:
-                cam.Dispose()
+            node = cam.GetTLDeviceNodeMap().GetNode[self.sdk["IString"]]("DeviceSerialNumber")
+            out.append(str(node.Value) if node is not None else "?")
         return out
 
     def get(self, serial: str):
@@ -260,7 +259,6 @@ class SpinnakerNetCamera:
             try:
                 cam.Init()
             except Exception as e:
-                cam.Dispose()
                 raise CameraError(f"cannot open camera {self.serial}: {e}. "
                                   "Close Bonsai and SpinView and try again.") from e
             self._cam, self._nodemap = cam, cam.GetNodeMap()
@@ -280,10 +278,11 @@ class SpinnakerNetCamera:
                 self._stop()
                 self._restore_trigger()
             finally:
+                # DeInit only: the camera object belongs to the system's camera
+                # list (disposing it breaks reopening); released on system close.
                 try:
                     self._cam.DeInit()
                 finally:
-                    self._cam.Dispose()
                     self._cam = self._nodemap = None
 
     def __enter__(self):

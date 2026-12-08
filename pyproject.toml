@@ -14,10 +14,13 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest"]
 # Fills camera settings Canopy does not set (same defaults Bonsai applies).
-# Must match config canopy.model_package.
-model = ["aind-behavior-vr-foraging==1.3.7"]
+# Not pinned: on a rig, use the version already installed there.
+model = ["aind-behavior-vr-foraging"]
 # Live cameras: loads the installed Spinnaker 1.29 .NET API (SpinnakerNET_v140.dll).
 live = ["pythonnet>=3.0"]
+# The illumination check as a clabe step (illum_cal.clabe_step, workflows/illum_cal.py).
+# frontend: clabe's web UI (shows the check page) and terminal UI.
+clabe = ["aind-clabe[frontend]"]
 
 [project.scripts]
 illum-cal = "illum_cal.cli:main"

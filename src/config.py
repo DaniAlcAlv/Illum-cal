@@ -41,6 +41,7 @@ class Config:
     analysis: AnalysisLimits
     results_dir: Path
     source: Path = field(default=DEFAULT_CONFIG)
+    clabe: dict[str, Any] = field(default_factory=dict)
 
     def rig_id(self) -> str | None:
         """Rig id from the env var named in the config (e.g. FRG.14-A)."""
@@ -84,4 +85,5 @@ def load_config(path: str | Path | None = None) -> Config:
         analysis=AnalysisLimits(**(raw.get("analysis") or {})),
         results_dir=results_dir,
         source=path,
+        clabe=raw.get("clabe") or {},
     )

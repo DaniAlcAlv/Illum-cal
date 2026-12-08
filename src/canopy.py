@@ -145,10 +145,21 @@ def _unwrap(tp):
             return tp
 
 
+MODEL_PACKAGE = "aind-behavior-vr-foraging"
+
+
+def _installed_version(dist: str) -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version(dist)
+    except PackageNotFoundError:
+        return "(version unknown)"
+
+
 def model_defaults(cameras: dict[str, Any], cameras_path: str) -> dict[str, dict[str, Any]]:
     """Validate the cameras through the pydantic rig model (the same values
-    Bonsai applies). Needs `aind-behavior-vr-foraging` (pinned in config).
-    Raises ImportError if it is not installed."""
+    Bonsai applies). Uses whatever `aind-behavior-vr-foraging` version is
+    installed on the computer. Raises ImportError if it is not installed."""
     from aind_behavior_vr_foraging.rig import AindVrForagingRig  # type: ignore
     from pydantic import TypeAdapter
 
@@ -195,10 +206,15 @@ def get_rig_cameras(cfg: Config, rig: str, client: CanopyClient | None = None) -
 
     try:
         cameras = model_defaults(raw, path)
-        source = c.get("model_package", "aind-behavior-vr-foraging")
+        source = f"{MODEL_PACKAGE} {_installed_version(MODEL_PACKAGE)}"
     except ImportError:
         cameras = rule_defaults(raw, cfg.camera_rules)
         source = "config camera_rules (model package not installed)"
+    except Exception as e:   # installed version with a different rig model layout
+        cameras = rule_defaults(raw, cfg.camera_rules)
+        source = (f"config camera_rules ({MODEL_PACKAGE} "
+                  f"{_installed_version(MODEL_PACKAGE)} could not be used)")
+        problems.append(f"{MODEL_PACKAGE} model: {type(e).__name__}: {e}")
 
     return RigCameras(rig=rig, environment=reply.get("environment"), cameras=cameras,
                       canopy_set=raw, defaults_source=source, problems=problems)

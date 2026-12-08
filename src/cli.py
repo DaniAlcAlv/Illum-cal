@@ -10,23 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
 from .analysis import analyze
 from .camera import load_mono8
 from .config import load_config
+from .launch import guess_position
 from .report import save_result
 from .roi import detect_gray_card
-
-
-def _guess_position(path: Path) -> str | None:
-    name = path.stem.lower()
-    for key, pos in (("side", "Side"), ("front", "Front"), ("face", "Face"), ("frace", "Face")):
-        if re.search(key, name):
-            return pos
-    return None
 
 
 def cmd_analyze(args) -> int:
@@ -34,7 +26,7 @@ def cmd_analyze(args) -> int:
     rig = args.rig or cfg.rig_id() or "unknown-rig"
     any_fail = False
     for p in map(Path, args.images):
-        position = args.camera or _guess_position(p)
+        position = args.camera or guess_position(p)
         if not position:
             print(f"{p}: cannot guess camera from file name; pass --camera", file=sys.stderr)
             return 2
@@ -80,36 +72,6 @@ def cmd_cameras(args) -> int:
     return 0
 
 
-def _expand_images(items: list[str]) -> list[Path]:
-    import glob
-
-    out: list[Path] = []
-    for item in items:
-        p = Path(item)
-        if p.is_dir():
-            out += sorted(p.glob("*.bmp"))
-        else:
-            out += sorted(Path(x) for x in glob.glob(item)) or ([p] if p.exists() else [])
-    return out
-
-
-def _canopy_lookup(cfg, rig: str | None, skip: bool = False) -> tuple[dict, dict]:
-    """Expected settings per camera, and info for the UI/report."""
-    from .canopy import CanopyError, get_rig_cameras
-
-    if skip:
-        return {}, {"error": "not queried (--no-canopy)"}
-    if not rig:
-        return {}, {"error": f"no rig id (set {cfg.canopy.get('rig_id_env_var')} or pass --rig)"}
-    try:
-        rc = get_rig_cameras(cfg, rig)
-    except CanopyError as e:
-        print(f"Canopy: {e}", file=sys.stderr)
-        return {}, {"error": str(e)}
-    return rc.cameras, {"environment": rc.environment, "defaults_source": rc.defaults_source,
-                        "problems": rc.problems}
-
-
 def _parse_serials(items: list[str] | None) -> dict[str, str]:
     out = {}
     for item in items or []:
@@ -120,92 +82,34 @@ def _parse_serials(items: list[str] | None) -> dict[str, str]:
     return out
 
 
-def _live_cameras(cfg, expected: dict, overrides: dict[str, str]):
-    """SpinnakerNetCamera per configured camera with a known serial (opened
-    lazily), plus the connected cameras no position claims (unknown position,
-    e.g. when Canopy is unavailable)."""
-    from .spinnaker import RestoreMarker, SpinnakerSystem, SpinnakerNetCamera
-
-    cap = cfg.capture
-    system = SpinnakerSystem(cap.get("spinnaker_dll_dir"))
-    marker = RestoreMarker(cfg.results_dir / ".trigger_restore.json")
-    connected = set(system.serials())
-    marker_kw = dict(marker=marker, trigger_policy=cap.get("trigger_policy", "auto"),
-                     grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
-    cameras, missing = {}, []
-    for name, target in cfg.cameras.items():
-        serial = overrides.get(name) or overrides.get(target.position) \
-            or (expected.get(name) or {}).get("serial_number")
-        if not serial:
-            missing.append(f"{name}: no serial (Canopy or --serial {name}=...)")
-        elif str(serial) not in connected:
-            missing.append(f"{name}: camera {serial} not connected")
-        else:
-            cameras[name] = SpinnakerNetCamera(system, str(serial), **marker_kw)
-    used = {c.serial for c in cameras.values()}
-    unassigned = [SpinnakerNetCamera(system, s, **marker_kw)
-                  for s in sorted(connected) if s not in used]
-    return system, cameras, unassigned, missing, sorted(connected)
-
-
 def cmd_serve(args) -> int:
-    from .camera import FileCamera
-    from .server import App, serve
+    from .launch import LaunchError, build_app
+    from .server import serve
 
     cfg = load_config(args.config)
     rig = args.rig or cfg.rig_id()
-    expected, canopy_info = _canopy_lookup(cfg, rig, args.no_canopy)
-
-    if args.images:
-        files = _expand_images(args.images)
-        cameras = {}
-        for name, target in cfg.cameras.items():
-            mine = [f for f in files if _guess_position(f) == target.position]
-            if mine:
-                cameras[name] = FileCamera(mine, serial=f"file:{target.position}", cycle=False)
-        if not cameras:
-            print("No images matched Face/Side/Front by file name.", file=sys.stderr)
-            return 2
-        mode = "offline"
-        unassigned = []
-        if args.unassigned:   # simulate "positions unknown" (e.g. Canopy down)
-            unassigned, cameras = list(cameras.values()), {}
-            for i, cam in enumerate(unassigned, 1):
-                cam.serial = f"file-{i}"   # neutral: don't reveal the position
-    else:
-        from .spinnaker import SpinnakerUnavailable
-        try:
-            _system, cameras, unassigned, missing, connected = _live_cameras(
-                cfg, expected, _parse_serials(args.serial))
-        except SpinnakerUnavailable as e:
-            print(f"Spinnaker: {e}", file=sys.stderr)
-            return 1
-        for m in missing:
-            print(f"  ! {m}", file=sys.stderr)
-        if not cameras and not unassigned:
-            print("No cameras connected. Use --images for offline images.", file=sys.stderr)
-            return 1
-        if unassigned:
-            print(f"  {len(unassigned)} camera(s) with unknown position "
-                  f"({', '.join(c.serial for c in unassigned)}): assign them in the browser.",
-                  file=sys.stderr)
-        mode = "live"
-
-    app = App(cfg, rig or "unknown-rig", cameras, expected, mode=mode,
-              canopy_info=canopy_info, unassigned=unassigned)
+    try:
+        app, _system = build_app(cfg, rig, images=args.images, unassigned=args.unassigned,
+                                 no_canopy=args.no_canopy, serials=_parse_serials(args.serial))
+    except LaunchError as e:
+        print(e, file=sys.stderr)
+        if not args.images:
+            print("Use --images for offline images.", file=sys.stderr)
+        return 2 if args.images else 1
     serve(app, host=args.host, port=args.port, open_browser=not args.no_browser)
     return 0
 
 
 def cmd_check_settings(args) -> int:
+    from .launch import canopy_lookup, live_cameras
     from .settings_check import check_settings
     from .spinnaker import CameraError, SpinnakerUnavailable
 
     cfg = load_config(args.config)
     rig = args.rig or cfg.rig_id()
-    expected, info = _canopy_lookup(cfg, rig)
+    expected, info = canopy_lookup(cfg, rig)
     try:
-        system, cameras, unassigned, missing, connected = _live_cameras(
+        system, cameras, unassigned, missing, connected = live_cameras(
             cfg, expected, _parse_serials(args.serial))
     except SpinnakerUnavailable as e:
         print(f"Spinnaker: {e}", file=sys.stderr)

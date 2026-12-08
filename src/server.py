@@ -60,6 +60,7 @@ class CameraState:
     polygon: Polygon | None = None
     source: str | None = None
     saved: list[str] = field(default_factory=list)
+    saved_passed: bool | None = None          # result of the last save
     last_passed: bool | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -68,9 +69,15 @@ class App:
     def __init__(self, cfg: Config, rig: str, cameras: dict[str, Camera | None],
                  expected: dict[str, dict[str, Any]] | None = None, *,
                  mode: str = "offline", canopy_info: dict[str, Any] | None = None,
-                 unassigned: list[Camera] | None = None):
+                 unassigned: list[Camera] | None = None,
+                 results_dir: Path | None = None, results_subdirs: bool = True,
+                 embedded: bool = False):
         self.cfg, self.rig, self.mode = cfg, rig, mode
         self.canopy_info = canopy_info or {}
+        # Command line: results/<rig>/<date>/. clabe: straight into the session folder.
+        self.results_dir = results_dir or cfg.results_dir
+        self.results_subdirs = results_subdirs
+        self.embedded = embedded          # run from a clabe step: "click Done in clabe"
         expected = expected or {}
         how = "file" if mode == "offline" else "canopy"
         self.cams = {name: CameraState(target=t, camera=cameras.get(name),
@@ -155,14 +162,16 @@ class App:
                 "hardware": {"lens": t.lens, "aperture": t.aperture,
                              "focus_range_m": list(t.focus_range_m) if t.focus_range_m else None,
                              "ir_filter": t.ir_filter},
-                "saved": cs.saved, "last_passed": cs.last_passed,
+                "saved": cs.saved, "saved_passed": cs.saved_passed,
+                "last_passed": cs.last_passed,
             })
         for key, cs in self.pool.items():
             cams.append({"name": key, "position": None, "serial": cs.camera.serial,
                          "expected_serial": None, "assigned": "unknown", "available": True,
-                         "targets": None, "hardware": None, "saved": [], "last_passed": None})
+                         "targets": None, "hardware": None, "saved": [], "saved_passed": None,
+                         "last_passed": None})
         return {"app_version": __version__, "rig": self.rig, "mode": self.mode,
-                "canopy": self.canopy_info,
+                "embedded": self.embedded, "canopy": self.canopy_info,
                 "limits": {"mode_mean_max_diff": self.cfg.analysis.mode_mean_max_diff,
                            "saturation_max_fraction": self.cfg.analysis.saturation_max_fraction,
                            "saturation_level": self.cfg.analysis.saturation_level},
@@ -249,7 +258,7 @@ class App:
         with cs.lock:
             cs.camera = camera
             cs.frame = cs.polygon = cs.source = None
-            cs.last_passed = None
+            cs.last_passed = cs.saved_passed = None   # a save of the old camera doesn't count
             if assigned:
                 cs.assigned = assigned
 
@@ -273,7 +282,8 @@ class App:
             result = analyze(cs.frame, poly, cs.target, self.cfg.analysis)
             live = cs.camera.read_settings() if cs.camera is not None else None
             warnings = check_settings(cs.expected, live, self.cfg.camera_rules)
-            path = save_result(self.cfg.results_dir, self.rig, cs.target, cs.frame, poly, result,
+            path = save_result(self.results_dir, self.rig, cs.target, cs.frame, poly, result,
+                               subdirs=self.results_subdirs,
                                source=cs.source, camera_settings=live or {},
                                canopy_settings=cs.expected,
                                canopy_info={k: v for k, v in self.canopy_info.items()
@@ -282,8 +292,28 @@ class App:
                                            "serial": getattr(cs.camera, "serial", None)},
                                warnings=[x.message for x in warnings if x.source != "info"])
             cs.saved.append(str(path))
-            cs.last_passed = result.passed
+            cs.saved_passed = cs.last_passed = result.passed
         return {"camera": cs.target.name, "path": str(path), "passed": result.passed}
+
+    def summary(self) -> dict:
+        """Per position: the last saved result. A position passes only if its
+        last save passed."""
+        positions = {}
+        for name, cs in self.cams.items():
+            positions[cs.target.position] = {
+                "camera": name,
+                "serial": getattr(cs.camera, "serial", None),
+                "assigned": cs.assigned if cs.camera is not None else None,
+                "saved": len(cs.saved),
+                "passed": cs.saved_passed,
+                "report": cs.saved[-1] if cs.saved else None,
+            }
+        failing = [p for p, s in positions.items() if s["passed"] is not True]
+        return {"rig": self.rig, "mode": self.mode, "passed": not failing,
+                "failing": failing, "positions": positions,
+                "unassigned": [cs.camera.serial for cs in self.pool.values()],
+                "canopy": {k: v for k, v in self.canopy_info.items()
+                           if k in ("environment", "defaults_source", "error")}}
 
     def close(self) -> None:
         for cs in self._all().values():
@@ -338,10 +368,39 @@ def make_handler(app: App):
     return Handler
 
 
+def page_url(host: str, port: int) -> str:
+    """The address to open: localhost for a local bind, the computer's name
+    when listening on the network (so another computer can open it)."""
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return f"http://127.0.0.1:{port}"
+    if host in ("0.0.0.0", "::", ""):
+        import socket
+        host = socket.gethostname()
+    return f"http://{host}:{port}"
+
+
+class BackgroundServer:
+    """The web UI on a background thread (used by the clabe step). stop()
+    shuts the server down; closing the cameras is up to the caller."""
+
+    def __init__(self, app: App, host: str = "127.0.0.1", port: int = 0):
+        self.httpd = ThreadingHTTPServer((host, port), make_handler(app))
+        self.httpd.daemon_threads = True
+        self.url = page_url(host, self.httpd.server_address[1])
+        self._thread = threading.Thread(target=self.httpd.serve_forever, name="illum-cal-http",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._thread.join(timeout=5)
+
+
 def serve(app: App, host: str = "127.0.0.1", port: int = 8765,
           open_browser: bool = True) -> None:
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
-    url = f"http://localhost:{port}"
+    url = page_url(host, httpd.server_address[1])
     print(f"illum-cal {__version__}: {app.rig} ({app.mode}) at {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser

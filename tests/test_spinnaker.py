@@ -88,6 +88,8 @@ class FakeCam:
         self.nm = NodeMap({k: Node(self, k, v) for k, v in values.items()})
 
     def Init(self):
+        if self.disposed:   # like SpinnakerNET: a disposed camera can't be used
+            raise RuntimeError("Cannot access a disposed object.")
         if self.init_error:
             raise RuntimeError(self.init_error)
         self.inited = True
@@ -142,7 +144,19 @@ def test_free_running_camera_is_never_written(marker):
     assert img.shape == (540, 720) and img.dtype == np.uint8 and img.mean() == 120
     c.read_settings()
     c.close()
-    assert cam.writes == [] and not cam.streaming and cam.disposed
+    assert cam.writes == [] and not cam.streaming and not cam.inited
+    # the camera object belongs to the SDK's camera list: never disposed by us
+    assert not cam.disposed
+
+
+def test_camera_can_be_reopened_after_close(marker):
+    cam = FakeCam(trigger="Off")
+    c = make(cam, marker)
+    c.grab()
+    c.close()
+    c.grab()          # e.g. the operator selects this camera again in the UI
+    c.close()
+    assert not cam.disposed and not cam.inited
 
 
 def test_triggered_camera_trigger_off_then_restored(marker):

@@ -1,0 +1,611 @@
+diff --git a/README.md b/README.md
+index 45d6423..640e2ba 100644
+--- a/README.md
++++ b/README.md
+@@ -12,10 +12,13 @@ Requires Python 3.12 on Windows.
+ 
+ ```powershell
+ uv venv --python 3.12 .venv
+-uv pip install --python .venv -e ".[dev,model,live]"
++uv pip install --python .venv -e ".[dev,model,live,clabe]"
+ ```
+ 
+-The `model` extra installs `aind-behavior-vr-foraging==1.3.7`. It fills in the camera settings that Canopy doesn't set, using the same defaults Bonsai applies. Without it, those settings come from `camera_rules` in the config. The `live` extra installs pythonnet, which loads the Spinnaker .NET API.
++Extras:
++- `model`: installs `aind-behavior-vr-foraging`, which fills in the camera settings that Canopy doesn't set, using the same defaults Bonsai applies. It isn't pinned. On a rig, the tool uses the version already installed there: leave out `model` when installing into an environment that already has the package. The version used is shown in the UI and saved in each report. Without the package, or if the installed version's rig model doesn't fit, those settings come from `camera_rules` in the config.
++- `live`: installs pythonnet, which loads the Spinnaker .NET API.
++- `clabe`: installs `aind-clabe`, to run the check as a clabe workflow (see [In clabe](#in-clabe)).
+ 
+ Live capture will use the Spinnaker SDK **1.29.0.5** that is already installed on the rigs (through `SpinnakerNET_v140.dll` and pythonnet). Don't install or upgrade the SDK: Bonsai depends on that version.
+ 
+@@ -49,6 +52,32 @@ If Canopy lists a different serial for a position than the camera you assigned,
+ 
+ Other options: `--port`, `--no-browser`, `--no-canopy`, and `--unassigned` (with `--images`: start with every position unknown, to try the assign flow).
+ 
++### In clabe
++
++The check also runs as a [clabe](https://github.com/AllenNeuralDynamics/clabe) workflow (install with the `clabe` extra):
++
++```powershell
++uv run clabe run workflows/illumination_check.py
++```
++
++1. **Session:** the rig id is the subject. You enter the experimenter's name.
++2. **Preflight:** fails until Bonsai and SpinView are closed (`capture.camera_programs` in the config). Close them, then Retry.
++3. **Register session:** creates the session folder in `clabe.data_directory` (default `C:/Data`).
++4. **Illumination check:** clabe shows the same page, inside its web UI or in the browser. Check and save each camera, then click **Done**. If a camera wasn't saved or didn't pass, clabe asks whether to go back to the cameras or continue anyway (with a warning).
++
++The reports and a `summary.json` go into `<session folder>/illum-cal/`. The step also returns the summary, so clabe records it with the run. Whatever ends the step (Done, an error or a cancel), the page is stopped and the cameras are closed inside the clabe process, so TriggerMode is restored before anything else runs.
++
++To try it without cameras: `$env:ILLUM_CAL_IMAGES="examples/14D*"; $env:ILLUM_CAL_NO_CANOPY="1"` (add `$env:ILLUM_CAL_UNASSIGNED="1"` to try the assign flow).
++
++The step can be added to another clabe workflow. Run it before Bonsai opens the cameras:
++
++```python
++from illum_cal.clabe_step import illumination_check
++wf.step(illumination_check())     # needs a registered session (writes to its folder)
++```
++
++By default, the page only opens on the rig (`clabe.host: 127.0.0.1`). For testing from another computer, set `clabe.host: 0.0.0.0`. The page has no login, and clabe warns when it is open to the network.
++
+ ### Check live camera settings
+ 
+ ```powershell
+@@ -123,7 +152,7 @@ The cameras clip at 254, not 255, so pixels at 254 count as saturated.
+ .venv\Scripts\python -m pytest
+ ```
+ 
+-The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
++The clabe step tests need `aind-clabe`, and they are skipped without it. The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
+ 
+ Code is in `src/`, imported as `illum_cal`:
+ 
+@@ -138,4 +167,6 @@ Code is in `src/`, imported as `illum_cal`:
+ | `spinnaker.py` | live cameras (Spinnaker .NET via pythonnet): read settings, grab frames, TriggerMode restore |
+ | `settings_check.py` | compares settings: Canopy vs the doc's rules vs the live camera |
+ | `server.py`, `static/index.html` | the browser UI (standard-library HTTP server, one HTML page) |
++| `launch.py` | sets up the check (Canopy lookup, live cameras or images) for `serve` and clabe |
++| `clabe_step.py` | the clabe step (`illumination_check`); `workflows/illumination_check.py` is the standalone workflow |
+ | `cli.py` | the `illum-cal` command |
+diff --git a/config/illum_cal.yaml b/config/illum_cal.yaml
+index ece5272..b4ec00c 100644
+--- a/config/illum_cal.yaml
++++ b/config/illum_cal.yaml
+@@ -9,9 +9,8 @@ canopy:
+   scope_key: hostname              # rig id from env var below, e.g. FRG.14-A
+   rig_id_env_var: aibs_rig_id
+   cameras_path: triggered_camera_controller.cameras
+-  # Model used to fill defaults for fields Canopy does not set (exposure, gamma...).
+-  # Must match the release Canopy validates against.
+-  model_package: aind-behavior-vr-foraging==1.3.7
++  # Fields Canopy does not set (exposure, gamma...) are filled with the defaults of
++  # the aind-behavior-vr-foraging package installed on the computer (any version).
+ 
+ # Live capture (Spinnaker SDK 1.29.0.5 via pythonnet; the SDK is never changed).
+ capture:
+@@ -21,8 +20,20 @@ capture:
+   trigger_policy: auto
+   grab_timeout_ms: 1000
+ 
++  # Programs that hold the cameras; the clabe workflow asks to close them first.
++  camera_programs: [Bonsai.exe, SpinView_WPF.exe, SpinView.exe]
++
+ output:
+-  results_dir: results             # relative to repo root, gitignored
++  results_dir: results             # relative to repo root, gitignored (command line only)
++
++# The check as a clabe workflow (workflows/illumination_check.py). Results go to the clabe
++# session folder: <data_directory>/<rig>_<timestamp>/illum-cal/
++clabe:
++  data_directory: C:/Data
++  # 127.0.0.1: the page opens only on the rig. 0.0.0.0 lets another computer open it
++  # (testing only: the page has no login and can trigger camera captures).
++  host: 127.0.0.1
++  port: 0                          # 0: any free port
+ 
+ # Rules from the doc that apply to every camera (checked against the live camera).
+ camera_rules:
+diff --git a/pyproject.toml b/pyproject.toml
+index 7c5a7e1..246bb24 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -14,10 +14,13 @@ dependencies = [
+ [project.optional-dependencies]
+ dev = ["pytest"]
+ # Fills camera settings Canopy does not set (same defaults Bonsai applies).
+-# Must match config canopy.model_package.
+-model = ["aind-behavior-vr-foraging==1.3.7"]
++# Not pinned: on a rig, use the version already installed there.
++model = ["aind-behavior-vr-foraging"]
+ # Live cameras: loads the installed Spinnaker 1.29 .NET API (SpinnakerNET_v140.dll).
+ live = ["pythonnet>=3.0"]
++# The illumination check as a clabe step (illum_cal.clabe_step, workflows/illum_cal.py).
++# frontend: clabe's web UI (shows the check page) and terminal UI.
++clabe = ["aind-clabe[frontend]"]
+ 
+ [project.scripts]
+ illum-cal = "illum_cal.cli:main"
+diff --git a/src/canopy.py b/src/canopy.py
+index 52890de..7529718 100644
+--- a/src/canopy.py
++++ b/src/canopy.py
+@@ -145,10 +145,21 @@ def _unwrap(tp):
+             return tp
+ 
+ 
++MODEL_PACKAGE = "aind-behavior-vr-foraging"
++
++
++def _installed_version(dist: str) -> str:
++    from importlib.metadata import PackageNotFoundError, version
++    try:
++        return version(dist)
++    except PackageNotFoundError:
++        return "(version unknown)"
++
++
+ def model_defaults(cameras: dict[str, Any], cameras_path: str) -> dict[str, dict[str, Any]]:
+     """Validate the cameras through the pydantic rig model (the same values
+-    Bonsai applies). Needs `aind-behavior-vr-foraging` (pinned in config).
+-    Raises ImportError if it is not installed."""
++    Bonsai applies). Uses whatever `aind-behavior-vr-foraging` version is
++    installed on the computer. Raises ImportError if it is not installed."""
+     from aind_behavior_vr_foraging.rig import AindVrForagingRig  # type: ignore
+     from pydantic import TypeAdapter
+ 
+@@ -195,10 +206,15 @@ def get_rig_cameras(cfg: Config, rig: str, client: CanopyClient | None = None) -
+ 
+     try:
+         cameras = model_defaults(raw, path)
+-        source = c.get("model_package", "aind-behavior-vr-foraging")
++        source = f"{MODEL_PACKAGE} {_installed_version(MODEL_PACKAGE)}"
+     except ImportError:
+         cameras = rule_defaults(raw, cfg.camera_rules)
+         source = "config camera_rules (model package not installed)"
++    except Exception as e:   # installed version with a different rig model layout
++        cameras = rule_defaults(raw, cfg.camera_rules)
++        source = (f"config camera_rules ({MODEL_PACKAGE} "
++                  f"{_installed_version(MODEL_PACKAGE)} could not be used)")
++        problems.append(f"{MODEL_PACKAGE} model: {type(e).__name__}: {e}")
+ 
+     return RigCameras(rig=rig, environment=reply.get("environment"), cameras=cameras,
+                       canopy_set=raw, defaults_source=source, problems=problems)
+diff --git a/src/cli.py b/src/cli.py
+index ac1d3ab..4b8ef0a 100644
+--- a/src/cli.py
++++ b/src/cli.py
+@@ -10,31 +10,23 @@ from __future__ import annotations
+ 
+ import argparse
+ import json
+-import re
+ import sys
+ from pathlib import Path
+ 
+ from .analysis import analyze
+ from .camera import load_mono8
+ from .config import load_config
++from .launch import guess_position
+ from .report import save_result
+ from .roi import detect_gray_card
+ 
+ 
+-def _guess_position(path: Path) -> str | None:
+-    name = path.stem.lower()
+-    for key, pos in (("side", "Side"), ("front", "Front"), ("face", "Face"), ("frace", "Face")):
+-        if re.search(key, name):
+-            return pos
+-    return None
+-
+-
+ def cmd_analyze(args) -> int:
+     cfg = load_config(args.config)
+     rig = args.rig or cfg.rig_id() or "unknown-rig"
+     any_fail = False
+     for p in map(Path, args.images):
+-        position = args.camera or _guess_position(p)
++        position = args.camera or guess_position(p)
+         if not position:
+             print(f"{p}: cannot guess camera from file name; pass --camera", file=sys.stderr)
+             return 2
+@@ -80,36 +72,6 @@ def cmd_cameras(args) -> int:
+     return 0
+ 
+ 
+-def _expand_images(items: list[str]) -> list[Path]:
+-    import glob
+-
+-    out: list[Path] = []
+-    for item in items:
+-        p = Path(item)
+-        if p.is_dir():
+-            out += sorted(p.glob("*.bmp"))
+-        else:
+-            out += sorted(Path(x) for x in glob.glob(item)) or ([p] if p.exists() else [])
+-    return out
+-
+-
+-def _canopy_lookup(cfg, rig: str | None, skip: bool = False) -> tuple[dict, dict]:
+-    """Expected settings per camera, and info for the UI/report."""
+-    from .canopy import CanopyError, get_rig_cameras
+-
+-    if skip:
+-        return {}, {"error": "not queried (--no-canopy)"}
+-    if not rig:
+-        return {}, {"error": f"no rig id (set {cfg.canopy.get('rig_id_env_var')} or pass --rig)"}
+-    try:
+-        rc = get_rig_cameras(cfg, rig)
+-    except CanopyError as e:
+-        print(f"Canopy: {e}", file=sys.stderr)
+-        return {}, {"error": str(e)}
+-    return rc.cameras, {"environment": rc.environment, "defaults_source": rc.defaults_source,
+-                        "problems": rc.problems}
+-
+-
+ def _parse_serials(items: list[str] | None) -> dict[str, str]:
+     out = {}
+     for item in items or []:
+@@ -120,92 +82,34 @@ def _parse_serials(items: list[str] | None) -> dict[str, str]:
+     return out
+ 
+ 
+-def _live_cameras(cfg, expected: dict, overrides: dict[str, str]):
+-    """SpinnakerNetCamera per configured camera with a known serial (opened
+-    lazily), plus the connected cameras no position claims (unknown position,
+-    e.g. when Canopy is unavailable)."""
+-    from .spinnaker import RestoreMarker, SpinnakerSystem, SpinnakerNetCamera
+-
+-    cap = cfg.capture
+-    system = SpinnakerSystem(cap.get("spinnaker_dll_dir"))
+-    marker = RestoreMarker(cfg.results_dir / ".trigger_restore.json")
+-    connected = set(system.serials())
+-    marker_kw = dict(marker=marker, trigger_policy=cap.get("trigger_policy", "auto"),
+-                     grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
+-    cameras, missing = {}, []
+-    for name, target in cfg.cameras.items():
+-        serial = overrides.get(name) or overrides.get(target.position) \
+-            or (expected.get(name) or {}).get("serial_number")
+-        if not serial:
+-            missing.append(f"{name}: no serial (Canopy or --serial {name}=...)")
+-        elif str(serial) not in connected:
+-            missing.append(f"{name}: camera {serial} not connected")
+-        else:
+-            cameras[name] = SpinnakerNetCamera(system, str(serial), **marker_kw)
+-    used = {c.serial for c in cameras.values()}
+-    unassigned = [SpinnakerNetCamera(system, s, **marker_kw)
+-                  for s in sorted(connected) if s not in used]
+-    return system, cameras, unassigned, missing, sorted(connected)
+-
+-
+ def cmd_serve(args) -> int:
+-    from .camera import FileCamera
+-    from .server import App, serve
++    from .launch import LaunchError, build_app
++    from .server import serve
+ 
+     cfg = load_config(args.config)
+     rig = args.rig or cfg.rig_id()
+-    expected, canopy_info = _canopy_lookup(cfg, rig, args.no_canopy)
+-
+-    if args.images:
+-        files = _expand_images(args.images)
+-        cameras = {}
+-        for name, target in cfg.cameras.items():
+-            mine = [f for f in files if _guess_position(f) == target.position]
+-            if mine:
+-                cameras[name] = FileCamera(mine, serial=f"file:{target.position}", cycle=False)
+-        if not cameras:
+-            print("No images matched Face/Side/Front by file name.", file=sys.stderr)
+-            return 2
+-        mode = "offline"
+-        unassigned = []
+-        if args.unassigned:   # simulate "positions unknown" (e.g. Canopy down)
+-            unassigned, cameras = list(cameras.values()), {}
+-            for i, cam in enumerate(unassigned, 1):
+-                cam.serial = f"file-{i}"   # neutral: don't reveal the position
+-    else:
+-        from .spinnaker import SpinnakerUnavailable
+-        try:
+-            _system, cameras, unassigned, missing, connected = _live_cameras(
+-                cfg, expected, _parse_serials(args.serial))
+-        except SpinnakerUnavailable as e:
+-            print(f"Spinnaker: {e}", file=sys.stderr)
+-            return 1
+-        for m in missing:
+-            print(f"  ! {m}", file=sys.stderr)
+-        if not cameras and not unassigned:
+-            print("No cameras connected. Use --images for offline images.", file=sys.stderr)
+-            return 1
+-        if unassigned:
+-            print(f"  {len(unassigned)} camera(s) with unknown position "
+-                  f"({', '.join(c.serial for c in unassigned)}): assign them in the browser.",
+-                  file=sys.stderr)
+-        mode = "live"
+-
+-    app = App(cfg, rig or "unknown-rig", cameras, expected, mode=mode,
+-              canopy_info=canopy_info, unassigned=unassigned)
++    try:
++        app, _system = build_app(cfg, rig, images=args.images, unassigned=args.unassigned,
++                                 no_canopy=args.no_canopy, serials=_parse_serials(args.serial))
++    except LaunchError as e:
++        print(e, file=sys.stderr)
++        if not args.images:
++            print("Use --images for offline images.", file=sys.stderr)
++        return 2 if args.images else 1
+     serve(app, host=args.host, port=args.port, open_browser=not args.no_browser)
+     return 0
+ 
+ 
+ def cmd_check_settings(args) -> int:
++    from .launch import canopy_lookup, live_cameras
+     from .settings_check import check_settings
+     from .spinnaker import CameraError, SpinnakerUnavailable
+ 
+     cfg = load_config(args.config)
+     rig = args.rig or cfg.rig_id()
+-    expected, info = _canopy_lookup(cfg, rig)
++    expected, info = canopy_lookup(cfg, rig)
+     try:
+-        system, cameras, unassigned, missing, connected = _live_cameras(
++        system, cameras, unassigned, missing, connected = live_cameras(
+             cfg, expected, _parse_serials(args.serial))
+     except SpinnakerUnavailable as e:
+         print(f"Spinnaker: {e}", file=sys.stderr)
+diff --git a/src/config.py b/src/config.py
+index 8c326dd..2a99625 100644
+--- a/src/config.py
++++ b/src/config.py
+@@ -41,6 +41,7 @@ class Config:
+     analysis: AnalysisLimits
+     results_dir: Path
+     source: Path = field(default=DEFAULT_CONFIG)
++    clabe: dict[str, Any] = field(default_factory=dict)
+ 
+     def rig_id(self) -> str | None:
+         """Rig id from the env var named in the config (e.g. FRG.14-A)."""
+@@ -84,4 +85,5 @@ def load_config(path: str | Path | None = None) -> Config:
+         analysis=AnalysisLimits(**(raw.get("analysis") or {})),
+         results_dir=results_dir,
+         source=path,
++        clabe=raw.get("clabe") or {},
+     )
+diff --git a/src/report.py b/src/report.py
+index a32307c..2b3fd83 100644
+--- a/src/report.py
++++ b/src/report.py
+@@ -1,4 +1,4 @@
+-"""Save results to results/<rig>/<YYYY-MM-DD>/.
++"""Save results to results/<rig>/<YYYY-MM-DD>/ (or straight into a clabe session folder).
+ 
+ Every attempt is kept: <Rig>-<Position>_<HHMMSS>.bmp / _hist.png / .json.
+ Each report includes the camera's expected Canopy settings (`canopy_settings`),
+@@ -59,10 +59,11 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
+                 canopy_info: dict[str, Any] | None = None,
+                 assignment: dict[str, Any] | None = None,
+                 warnings: list[str] | None = None,
+-                now: datetime | None = None) -> Path:
+-    """Write image, histogram plot and JSON report; return the JSON path."""
++                now: datetime | None = None, subdirs: bool = True) -> Path:
++    """Write image, histogram plot and JSON report; return the JSON path.
++    subdirs=False writes straight into results_dir (e.g. a clabe session folder)."""
+     now = now or datetime.now()
+-    out = results_dir / rig / now.strftime("%Y-%m-%d")
++    out = results_dir / rig / now.strftime("%Y-%m-%d") if subdirs else results_dir
+     out.mkdir(parents=True, exist_ok=True)
+     stem = f"{rig}-{target.position}_{now.strftime('%H%M%S')}"
+ 
+diff --git a/src/server.py b/src/server.py
+index 303a8ac..990f0b8 100644
+--- a/src/server.py
++++ b/src/server.py
+@@ -60,6 +60,7 @@ class CameraState:
+     polygon: Polygon | None = None
+     source: str | None = None
+     saved: list[str] = field(default_factory=list)
++    saved_passed: bool | None = None          # result of the last save
+     last_passed: bool | None = None
+     lock: threading.Lock = field(default_factory=threading.Lock)
+ 
+@@ -68,9 +69,15 @@ class App:
+     def __init__(self, cfg: Config, rig: str, cameras: dict[str, Camera | None],
+                  expected: dict[str, dict[str, Any]] | None = None, *,
+                  mode: str = "offline", canopy_info: dict[str, Any] | None = None,
+-                 unassigned: list[Camera] | None = None):
++                 unassigned: list[Camera] | None = None,
++                 results_dir: Path | None = None, results_subdirs: bool = True,
++                 embedded: bool = False):
+         self.cfg, self.rig, self.mode = cfg, rig, mode
+         self.canopy_info = canopy_info or {}
++        # Command line: results/<rig>/<date>/. clabe: straight into the session folder.
++        self.results_dir = results_dir or cfg.results_dir
++        self.results_subdirs = results_subdirs
++        self.embedded = embedded          # run from a clabe step: "click Done in clabe"
+         expected = expected or {}
+         how = "file" if mode == "offline" else "canopy"
+         self.cams = {name: CameraState(target=t, camera=cameras.get(name),
+@@ -155,14 +162,16 @@ class App:
+                 "hardware": {"lens": t.lens, "aperture": t.aperture,
+                              "focus_range_m": list(t.focus_range_m) if t.focus_range_m else None,
+                              "ir_filter": t.ir_filter},
+-                "saved": cs.saved, "last_passed": cs.last_passed,
++                "saved": cs.saved, "saved_passed": cs.saved_passed,
++                "last_passed": cs.last_passed,
+             })
+         for key, cs in self.pool.items():
+             cams.append({"name": key, "position": None, "serial": cs.camera.serial,
+                          "expected_serial": None, "assigned": "unknown", "available": True,
+-                         "targets": None, "hardware": None, "saved": [], "last_passed": None})
++                         "targets": None, "hardware": None, "saved": [], "saved_passed": None,
++                         "last_passed": None})
+         return {"app_version": __version__, "rig": self.rig, "mode": self.mode,
+-                "canopy": self.canopy_info,
++                "embedded": self.embedded, "canopy": self.canopy_info,
+                 "limits": {"mode_mean_max_diff": self.cfg.analysis.mode_mean_max_diff,
+                            "saturation_max_fraction": self.cfg.analysis.saturation_max_fraction,
+                            "saturation_level": self.cfg.analysis.saturation_level},
+@@ -249,7 +258,7 @@ class App:
+         with cs.lock:
+             cs.camera = camera
+             cs.frame = cs.polygon = cs.source = None
+-            cs.last_passed = None
++            cs.last_passed = cs.saved_passed = None   # a save of the old camera doesn't count
+             if assigned:
+                 cs.assigned = assigned
+ 
+@@ -273,7 +282,8 @@ class App:
+             result = analyze(cs.frame, poly, cs.target, self.cfg.analysis)
+             live = cs.camera.read_settings() if cs.camera is not None else None
+             warnings = check_settings(cs.expected, live, self.cfg.camera_rules)
+-            path = save_result(self.cfg.results_dir, self.rig, cs.target, cs.frame, poly, result,
++            path = save_result(self.results_dir, self.rig, cs.target, cs.frame, poly, result,
++                               subdirs=self.results_subdirs,
+                                source=cs.source, camera_settings=live or {},
+                                canopy_settings=cs.expected,
+                                canopy_info={k: v for k, v in self.canopy_info.items()
+@@ -282,9 +292,29 @@ class App:
+                                            "serial": getattr(cs.camera, "serial", None)},
+                                warnings=[x.message for x in warnings if x.source != "info"])
+             cs.saved.append(str(path))
+-            cs.last_passed = result.passed
++            cs.saved_passed = cs.last_passed = result.passed
+         return {"camera": cs.target.name, "path": str(path), "passed": result.passed}
+ 
++    def summary(self) -> dict:
++        """Per position: the last saved result. A position passes only if its
++        last save passed."""
++        positions = {}
++        for name, cs in self.cams.items():
++            positions[cs.target.position] = {
++                "camera": name,
++                "serial": getattr(cs.camera, "serial", None),
++                "assigned": cs.assigned if cs.camera is not None else None,
++                "saved": len(cs.saved),
++                "passed": cs.saved_passed,
++                "report": cs.saved[-1] if cs.saved else None,
++            }
++        failing = [p for p, s in positions.items() if s["passed"] is not True]
++        return {"rig": self.rig, "mode": self.mode, "passed": not failing,
++                "failing": failing, "positions": positions,
++                "unassigned": [cs.camera.serial for cs in self.pool.values()],
++                "canopy": {k: v for k, v in self.canopy_info.items()
++                           if k in ("environment", "defaults_source", "error")}}
++
+     def close(self) -> None:
+         for cs in self._all().values():
+             if cs.camera is not None:
+@@ -338,10 +368,39 @@ def make_handler(app: App):
+     return Handler
+ 
+ 
++def page_url(host: str, port: int) -> str:
++    """The address to open: localhost for a local bind, the computer's name
++    when listening on the network (so another computer can open it)."""
++    if host in ("127.0.0.1", "localhost", "::1"):
++        return f"http://127.0.0.1:{port}"
++    if host in ("0.0.0.0", "::", ""):
++        import socket
++        host = socket.gethostname()
++    return f"http://{host}:{port}"
++
++
++class BackgroundServer:
++    """The web UI on a background thread (used by the clabe step). stop()
++    shuts the server down; closing the cameras is up to the caller."""
++
++    def __init__(self, app: App, host: str = "127.0.0.1", port: int = 0):
++        self.httpd = ThreadingHTTPServer((host, port), make_handler(app))
++        self.httpd.daemon_threads = True
++        self.url = page_url(host, self.httpd.server_address[1])
++        self._thread = threading.Thread(target=self.httpd.serve_forever, name="illum-cal-http",
++                                        daemon=True)
++        self._thread.start()
++
++    def stop(self) -> None:
++        self.httpd.shutdown()
++        self.httpd.server_close()
++        self._thread.join(timeout=5)
++
++
+ def serve(app: App, host: str = "127.0.0.1", port: int = 8765,
+           open_browser: bool = True) -> None:
+     httpd = ThreadingHTTPServer((host, port), make_handler(app))
+-    url = f"http://localhost:{port}"
++    url = page_url(host, httpd.server_address[1])
+     print(f"illum-cal {__version__}: {app.rig} ({app.mode}) at {url}  (Ctrl+C to stop)")
+     if open_browser:
+         import webbrowser
+diff --git a/src/static/index.html b/src/static/index.html
+index c2b8bf4..b2e741d 100644
+--- a/src/static/index.html
++++ b/src/static/index.html
+@@ -67,6 +67,8 @@
+     padding: 10px 16px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80vw; }
+   .toast.show { opacity: 1; }
+   .err { color: var(--fail); }
++  .clabe { margin: 12px 20px 0; padding: 10px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
++  .clabe.done { background: var(--pass-bg); color: var(--pass); }
+ </style>
+ </head>
+ <body>
+@@ -76,6 +78,7 @@
+   <span class="badge" id="mode"></span>
+   <span class="meta" id="canopy"></span>
+ </header>
++<div class="clabe" id="clabe" hidden></div>
+ 
+ <main>
+   <section>
+@@ -155,7 +158,17 @@ async function loadState() {
+ function esc(s) { return String(s ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
+ const slots = () => S.cameras.filter(c => c.position);
+ const pool = () => S.cameras.filter(c => !c.position);
++function renderClabe() {
++  const el = $("clabe");
++  el.hidden = !S.embedded;
++  if (!S.embedded) return;
++  const ok = slots().filter(c => c.saved_passed === true).length, n = slots().length;
++  el.className = "clabe" + (ok === n ? " done" : "");
++  el.textContent = ok === n ? `All ${n} cameras saved and passed: click Done in clabe.`
++    : `${ok}/${n} cameras saved and passed. Save each camera, then click Done in clabe.`;
++}
+ function renderCams() {
++  renderClabe();
+   const box = $("cams");
+   box.innerHTML = "";
+   const hasPool = pool().length > 0;
+@@ -370,7 +383,7 @@ async function save(goNext) {
+   if (!camInfo().position) return toast("Assign this camera to Face, Side or Front first.");
+   try {
+     const r = await api("/api/save", { camera: cam, polygon });
+-    const c = camInfo(); c.saved.push(r.path); c.last_passed = r.passed;
++    const c = camInfo(); c.saved.push(r.path); c.last_passed = c.saved_passed = r.passed;
+     $("saved").textContent = `Saved ${r.passed ? "PASS" : "FAIL"}: ${r.path}`;
+     toast(`Saved ${c.position} (${r.passed ? "PASS" : "FAIL"})`);
+     renderCams();
+diff --git a/tests/test_canopy.py b/tests/test_canopy.py
+index 188cbb2..d1b9c1f 100644
+--- a/tests/test_canopy.py
++++ b/tests/test_canopy.py
+@@ -83,3 +83,22 @@ def test_unknown_rig_is_an_error(cfg):
+     server = FakeServer(files=[])
+     with pytest.raises(CanopyError, match="no config"):
+         get_rig_cameras(cfg, "TEST.9-Z", CanopyClient("http://fake", "dev", transport=server))
++
++
++def test_defaults_from_installed_model_version(cfg):
++    pytest.importorskip("aind_behavior_vr_foraging")
++    from importlib.metadata import version
++    rc = get_rig_cameras(cfg, "TEST.1-A", CanopyClient("http://fake", "dev", transport=FakeServer()))
++    assert rc.defaults_source == f"aind-behavior-vr-foraging {version('aind-behavior-vr-foraging')}"
++
++
++def test_incompatible_model_version_falls_back_to_rules(cfg, monkeypatch):
++    import illum_cal.canopy as canopy
++
++    def broken(*a, **k):
++        raise KeyError("triggered_camera_controller")
++    monkeypatch.setattr(canopy, "model_defaults", broken)
++    rc = get_rig_cameras(cfg, "TEST.1-A", CanopyClient("http://fake", "dev", transport=FakeServer()))
++    assert rc.defaults_source.startswith("config camera_rules (aind-behavior-vr-foraging")
++    assert any("KeyError" in p for p in rc.problems)
++    assert rc.cameras["FaceCamera"]["exposure"] == 1000

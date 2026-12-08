@@ -9,9 +9,8 @@ canopy:
   scope_key: hostname              # rig id from env var below, e.g. FRG.14-A
   rig_id_env_var: aibs_rig_id
   cameras_path: triggered_camera_controller.cameras
-  # Model used to fill defaults for fields Canopy does not set (exposure, gamma...).
-  # Must match the release Canopy validates against.
-  model_package: aind-behavior-vr-foraging==1.3.7
+  # Fields Canopy does not set (exposure, gamma...) are filled with the defaults of
+  # the aind-behavior-vr-foraging package installed on the computer (any version).
 
 # Live capture (Spinnaker SDK 1.29.0.5 via pythonnet; the SDK is never changed).
 capture:
@@ -21,8 +20,20 @@ capture:
   trigger_policy: auto
   grab_timeout_ms: 1000
 
+  # Programs that hold the cameras; the clabe workflow asks to close them first.
+  camera_programs: [Bonsai.exe, SpinView_WPF.exe, SpinView.exe]
+
 output:
-  results_dir: results             # relative to repo root, gitignored
+  results_dir: results             # relative to repo root, gitignored (command line only)
+
+# The check as a clabe workflow (workflows/illumination_check.py). Results go to the clabe
+# session folder: <data_directory>/<rig>_<timestamp>/illum-cal/
+clabe:
+  data_directory: C:/Data
+  # 127.0.0.1: the page opens only on the rig. 0.0.0.0 lets another computer open it
+  # (testing only: the page has no login and can trigger camera captures).
+  host: 127.0.0.1
+  port: 0                          # 0: any free port
 
 # Rules from the doc that apply to every camera (checked against the live camera).
 camera_rules:

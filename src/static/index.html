@@ -67,6 +67,8 @@
     padding: 10px 16px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80vw; }
   .toast.show { opacity: 1; }
   .err { color: var(--fail); }
+  .clabe { margin: 12px 20px 0; padding: 10px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+  .clabe.done { background: var(--pass-bg); color: var(--pass); }
 </style>
 </head>
 <body>
@@ -76,6 +78,7 @@
   <span class="badge" id="mode"></span>
   <span class="meta" id="canopy"></span>
 </header>
+<div class="clabe" id="clabe" hidden></div>
 
 <main>
   <section>
@@ -155,7 +158,17 @@ async function loadState() {
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
 const slots = () => S.cameras.filter(c => c.position);
 const pool = () => S.cameras.filter(c => !c.position);
+function renderClabe() {
+  const el = $("clabe");
+  el.hidden = !S.embedded;
+  if (!S.embedded) return;
+  const ok = slots().filter(c => c.saved_passed === true).length, n = slots().length;
+  el.className = "clabe" + (ok === n ? " done" : "");
+  el.textContent = ok === n ? `All ${n} cameras saved and passed: click Done in clabe.`
+    : `${ok}/${n} cameras saved and passed. Save each camera, then click Done in clabe.`;
+}
 function renderCams() {
+  renderClabe();
   const box = $("cams");
   box.innerHTML = "";
   const hasPool = pool().length > 0;
@@ -370,7 +383,7 @@ async function save(goNext) {
   if (!camInfo().position) return toast("Assign this camera to Face, Side or Front first.");
   try {
     const r = await api("/api/save", { camera: cam, polygon });
-    const c = camInfo(); c.saved.push(r.path); c.last_passed = r.passed;
+    const c = camInfo(); c.saved.push(r.path); c.last_passed = c.saved_passed = r.passed;
     $("saved").textContent = `Saved ${r.passed ? "PASS" : "FAIL"}: ${r.path}`;
     toast(`Saved ${c.position} (${r.passed ? "PASS" : "FAIL"})`);
     renderCams();
