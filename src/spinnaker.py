@@ -1,11 +1,14 @@
 """Live cameras through the Spinnaker .NET API (SDK 1.29.0.5) and pythonnet.
 
 HARD RULES
-- Camera settings are never changed. The only node this module writes is
-  `TriggerMode`, and only when a hardware-triggered camera gives no frames
-  (no triggers while Bonsai is closed). It is always restored: in close(), at
-  exit, and, if the process was killed, the next time the camera is opened
-  (from a restore marker file).
+- Only the nodes in WRITABLE_NODES are ever written; PixelFormat never is.
+- `TriggerMode` is set Off only when a hardware-triggered camera gives no
+  frames (no triggers while Bonsai is closed). It is always restored: in
+  close(), at exit, and, if the process was killed, the next time the camera
+  is opened (from a restore marker file).
+- The other settings change only when the operator asks: "Match Canopy"
+  (apply_settings) and the gain slider (set_gain). They are not restored:
+  Bonsai applies the Canopy values at the start of every session anyway.
 - The installed SDK is used as is (SpinnakerNET_v140.dll); nothing is
   installed or upgraded.
 
@@ -29,7 +32,23 @@ import numpy as np
 DEFAULT_DLL_DIR = r"C:\Program Files\Point Grey Research\Spinnaker\bin64\vs2015"
 EXPECTED_SDK_VERSION = "1.29.0.5"
 SPINNAKER_ERR_TIMEOUT = -1011
-WRITABLE_NODES = frozenset({"TriggerMode"})   # the only node we may ever write
+# Nodes the operator may set ("Match Canopy", gain slider), in write order:
+# auto modes off before their values; binning before the ROI; offsets reset
+# before the size and set after it (offset + size must fit the sensor).
+MATCH_ORDER: tuple[tuple[str, str, str], ...] = (
+    ("exposure_auto", "ExposureAuto", "IEnum"),
+    ("gain_auto", "GainAuto", "IEnum"),
+    ("exposure", "ExposureTime", "IFloat"),
+    ("gamma_enabled", "GammaEnable", "IBool"),
+    ("gamma", "Gamma", "IFloat"),
+    ("adc_bit_depth", "AdcBitDepth", "IEnum"),
+    ("binning", "BinningHorizontal", "IInteger"),
+    ("binning_vertical", "BinningVertical", "IInteger"),
+)
+ROI_WRITE = (("x", "OffsetX"), ("y", "OffsetY"), ("width", "Width"), ("height", "Height"))
+# The only nodes this module may ever write (never PixelFormat).
+WRITABLE_NODES = frozenset({"TriggerMode", "Gain"} | {n for _, n, _ in MATCH_ORDER}
+                           | {n for _, n in ROI_WRITE})
 
 
 class SpinnakerUnavailable(RuntimeError):
@@ -210,6 +229,9 @@ class SpinnakerNetCamera:
         self._cam = None
         self._nodemap = None
         self._original_trigger: str | None = None
+        # Settings changed on the operator's request: field -> {original, value}.
+        # Not restored (Bonsai applies Canopy at session start); reported.
+        self.changes: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         system._cameras.add(self)
 
@@ -239,12 +261,32 @@ class SpinnakerNetCamera:
         return str(v)
 
     def _write_enum(self, name: str, value: str) -> None:
+        self._write(name, "IEnum", value)
+
+    def _write(self, name: str, kind: str, value: Any) -> None:
         if name not in WRITABLE_NODES:  # hard rule: never change other settings
             raise PermissionError(f"illum-cal never writes camera node {name!r}")
-        node = self._nodemap.GetNode[self.system.sdk["IEnum"]](name)
+        node = self._nodemap.GetNode[self.system.sdk[kind]](name)
         if node is None or not node.IsWritable:
             raise CameraError(f"{name} is not writable on camera {self.serial}")
-        node.FromString(value)
+        if kind == "IEnum":
+            node.FromString(str(value))
+            return
+        if kind in ("IFloat", "IInteger"):
+            lo, hi = getattr(node, "Min", None), getattr(node, "Max", None)
+            if lo is not None and hi is not None and not float(lo) <= float(value) <= float(hi):
+                raise CameraError(f"{name} {value} is outside the camera's range {lo}-{hi}")
+            node.Value = float(value) if kind == "IFloat" else int(value)
+        elif kind == "IBool":
+            node.Value = bool(value)
+        else:
+            raise PermissionError(f"cannot write {kind} node {name!r}")
+
+    def _set(self, field: str, name: str, kind: str, value: Any) -> None:
+        """Write one setting and record its first original value."""
+        before = self._read(name, kind)
+        self._write(name, kind, value)
+        self.changes.setdefault(field, {"original": before})["value"] = self._read(name, kind)
 
     # -- lifecycle -----------------------------------------------------------
     @property
@@ -314,6 +356,53 @@ class SpinnakerNetCamera:
     @property
     def trigger_changed(self) -> bool:
         return self._original_trigger is not None
+
+    # -- operator-requested changes -------------------------------------------
+    def apply_settings(self, targets: dict[str, Any]) -> dict[str, Any]:
+        """Set the non-gain settings to `targets` (see settings_check.match_targets).
+        Each setting is tried on its own; returns {"changed": [...], "failed": [...]}."""
+        changed, failed = [], []
+        with self._lock:
+            self.open()
+            self._stop()
+
+            def do(field, name, kind, value):
+                try:
+                    if self._read(name, kind) is None:
+                        return   # the camera has no such node
+                    if kind != "IFloat" and self._read(name, kind) == value:
+                        return
+                    self._set(field, name, kind, value)
+                    changed.append(field)
+                except Exception as e:
+                    failed.append({"field": field, "error": str(e)})
+
+            for field, name, kind in MATCH_ORDER:
+                if field not in targets:
+                    continue
+                if field == "gamma" and not targets.get("gamma_enabled", True):
+                    continue
+                do(field, name, kind, targets[field])
+            roi = targets.get("region_of_interest")
+            if roi:
+                current = {k: self._read(n, "IInteger") for k, n in ROI_WRITE}
+                if any(current[k] != roi[k] for k in roi):
+                    for k, n in ROI_WRITE[:2]:          # offsets to 0 first
+                        if current[k]:
+                            do(f"region_of_interest.{k}", n, "IInteger", 0)
+                    for k, n in ROI_WRITE[2:] + ROI_WRITE[:2]:
+                        do(f"region_of_interest.{k}", n, "IInteger", roi[k])
+        return {"changed": changed, "failed": failed}
+
+    def set_gain(self, value: float) -> float:
+        """Gain from the slider (auto gain is switched Off first). Returns the
+        gain the camera reports."""
+        with self._lock:
+            self.open()
+            if self._read("GainAuto", "IEnum") not in (None, "Off"):
+                self._set("gain_auto", "GainAuto", "IEnum", "Off")
+            self._set("gain", "Gain", "IFloat", float(value))
+            return self._read("Gain", "IFloat")
 
     # -- Camera protocol -----------------------------------------------------
     def read_settings(self) -> dict[str, Any]:

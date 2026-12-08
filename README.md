@@ -35,7 +35,12 @@ Live capture will use the Spinnaker SDK **1.29.0.5** that is already installed o
 1. Pick a camera on the left. The page shows its lens, aperture, focus range and targets, plus the settings Canopy expects and any warnings.
 2. The gray card is outlined automatically. Drag the red corners to adjust the outline; **Auto-detect card** resets it.
 3. **▶ Live** keeps grabbing frames (about 4 per second) and updates the histogram and the PASS/FAIL checks. Adjust the aperture or the IR light until every check passes.
-4. **Save & next camera** saves the image, histogram plot and JSON report to `results/` and moves to the next camera that hasn't been saved.
+4. **Adjust camera** (live cameras only), under the histogram:
+   - It lists the settings that differ from Canopy (exposure, auto exposure and auto gain, gamma, binning, ADC bit depth, ROI). Without Canopy, it compares with the doc's rules.
+   - **Match Canopy** sets them. They aren't restored afterwards: Bonsai applies the Canopy values at the start of every session anyway.
+   - The **gain slider** goes from 0 to 3× the recommended maximum (15 with `gain_max: 5`). It has marks at the Canopy gain and the recommended maximum, and turns auto gain off.
+   - If you save with a gain that differs from Canopy, the report says to update Canopy. The tool never writes to Canopy.
+5. **Save & next camera** saves the image, histogram plot and JSON report to `results/` and moves to the next camera that hasn't been saved. The report lists the settings that were changed (`camera_changes`: original and new value).
 
 The server listens on `127.0.0.1` only.
 
@@ -143,7 +148,8 @@ The cameras clip at 254, not 255, so pixels at 254 count as saturated.
 ## Rules the tool follows
 
 - **Canopy is read only.** The client can only call read tools (`get_config`, `explain_field`, ...), and it refuses any tool the server doesn't mark as read only. The only Canopy data saved is each camera's expected settings, inside its result report.
-- **Camera settings are never changed.** The only node the code can write is `TriggerMode`. Rig cameras are hardware-triggered, and with Bonsai closed there are no triggers. So if a triggered camera gives no frame, TriggerMode is set to Off while capturing, then restored when you switch camera, stop the server or the process exits. The original value is first written to `results/.trigger_restore.json`. If the process is killed, the next run restores it when it opens that camera. Set `capture.trigger_policy: never` to leave TriggerMode alone.
+- **Camera settings change only when the operator asks** (**Match Canopy**, gain slider). Only an allowlist of nodes can be written: the matched settings, Gain and TriggerMode. The pixel format is never written. `check-settings` and `analyze` never change anything.
+- **TriggerMode is always restored.** Rig cameras are hardware-triggered, and with Bonsai closed there are no triggers. So if a triggered camera gives no frame, TriggerMode is set to Off while capturing, then restored when you switch camera, stop the server or the process exits. The original value is first written to `results/.trigger_restore.json`. If the process is killed, the next run restores it when it opens that camera. Set `capture.trigger_policy: never` to leave TriggerMode alone.
 - **The Spinnaker SDK is used as installed** (1.29.0.5, `SpinnakerNET_v140.dll`). Nothing is installed or upgraded. Only Mono8 cameras are supported, and the pixel format is not changed.
 
 ## Develop
@@ -152,7 +158,7 @@ The cameras clip at 254, not 255, so pixels at 254 count as saturated.
 .venv\Scripts\python -m pytest
 ```
 
-The clabe step tests need `aind-clabe`, and they are skipped without it. The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
+The clabe step tests need `aind-clabe`, and they are skipped without it. The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only allowlisted nodes are written (never the pixel format), in a safe order, and that TriggerMode is always restored.
 
 Code is in `src/`, imported as `illum_cal`:
 
@@ -164,8 +170,8 @@ Code is in `src/`, imported as `illum_cal`:
 | `report.py` | saves results |
 | `camera.py` | camera backends (`FileCamera` for offline use) |
 | `canopy.py` | read-only Canopy client |
-| `spinnaker.py` | live cameras (Spinnaker .NET via pythonnet): read settings, grab frames, TriggerMode restore |
-| `settings_check.py` | compares settings: Canopy vs the doc's rules vs the live camera |
+| `spinnaker.py` | live cameras (Spinnaker .NET via pythonnet): read settings, grab frames, match settings and set gain (allowlisted nodes), TriggerMode restore |
+| `settings_check.py` | compares settings: Canopy vs the doc's rules vs the live camera; what Match Canopy would change |
 | `server.py`, `static/index.html` | the browser UI (standard-library HTTP server, one HTML page) |
 | `launch.py` | sets up the check (Canopy lookup, live cameras or images) for `serve` and clabe |
 | `clabe_step.py` | the clabe step (`illumination_check`); `workflows/illumination_check.py` is the standalone workflow |

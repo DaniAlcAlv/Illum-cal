@@ -1,7 +1,7 @@
 """SpinnakerNetCamera logic against a fake Spinnaker SDK (no hardware, no DLL).
 
-The key property: the only node ever written is TriggerMode, and it is always
-restored.
+Key properties: only allowlisted nodes are ever written (never PixelFormat);
+TriggerMode is always restored; other settings change only on request.
 """
 
 import ctypes
@@ -12,7 +12,7 @@ import pytest
 
 from illum_cal.settings_check import check_settings
 from illum_cal.spinnaker import (CameraError, RestoreMarker, SpinnakerNetCamera,
-                                 SETTINGS_NODES, ROI_NODES)
+                                 SETTINGS_NODES, ROI_NODES, WRITABLE_NODES)
 
 
 class FakeTimeout(Exception):
@@ -30,9 +30,18 @@ class Node:
         self.IsAvailable = self.IsReadable = True
         self.IsWritable = writable
 
+    Min, Max = 0.0, 50000.0
+
     @property
     def Value(self):
         return EnumValue(self._v) if isinstance(self._v, str) and self.name in ENUMS else self._v
+
+    @Value.setter
+    def Value(self, v):
+        if self.cam.streaming:
+            raise RuntimeError("cannot write while streaming")
+        self.cam.writes.append((self.name, v))
+        self._v = v
 
     def FromString(self, s):
         if self.cam.streaming:
@@ -193,14 +202,58 @@ def test_restore_after_killed_process(marker):
     c.close()
 
 
-def test_only_trigger_mode_can_be_written(marker):
+def test_only_allowlisted_nodes_can_be_written(marker):
     c = make(FakeCam(), marker)
     c.open()
-    for node in [n for n, _ in SETTINGS_NODES.values()] + list(ROI_NODES.values()):
-        if node != "TriggerMode":
-            with pytest.raises(PermissionError):
-                c._write_enum(node, "x")
+    for node in ("PixelFormat", "TriggerSource", "AcquisitionMode", "DeviceModelName",
+                 "DeviceFirmwareVersion"):
+        assert node not in WRITABLE_NODES
+        with pytest.raises(PermissionError):
+            c._write(node, "IEnum", "x")
     c.close()
+
+
+def auto_cam():
+    """A camera set up like the dev Blackfly: auto modes on, gamma on."""
+    cam = FakeCam(trigger="Off")
+    for k, v in {"ExposureAuto": "Continuous", "GainAuto": "Continuous", "ExposureTime": 998.0,
+                 "GammaEnable": True, "Gamma": 0.8, "Width": 640}.items():
+        cam.nm.nodes[k]._v = v
+    return cam
+
+
+def test_apply_settings_order_and_changes(marker):
+    cam = auto_cam()
+    c = make(cam, marker)
+    targets = {"exposure_auto": "Off", "gain_auto": "Off", "exposure": 1000,
+               "gamma_enabled": False, "binning": 1, "binning_vertical": 1,
+               "region_of_interest": {"x": 0, "y": 0, "width": 720, "height": 540}}
+    r = c.apply_settings(targets)
+    assert r["failed"] == []
+    names = [n for n, _ in cam.writes]
+    assert names == ["ExposureAuto", "GainAuto", "ExposureTime", "GammaEnable", "Width"]
+    assert "PixelFormat" not in names and "Gain" not in names
+    assert c.changes["exposure"] == {"original": 998.0, "value": 1000.0}
+    assert c.changes["gamma_enabled"] == {"original": True, "value": False}
+    c.close()   # not restored on close (only TriggerMode is)
+    assert cam.nm.nodes["ExposureAuto"]._v == "Off"
+
+
+def test_apply_settings_out_of_range_fails_alone(marker):
+    cam = auto_cam()
+    c = make(cam, marker)
+    r = c.apply_settings({"exposure_auto": "Off", "exposure": 1e9})
+    assert [f["field"] for f in r["failed"]] == ["exposure"] and r["changed"] == ["exposure_auto"]
+
+
+def test_set_gain_turns_auto_gain_off(marker):
+    cam = auto_cam()
+    c = make(cam, marker)
+    assert c.set_gain(2.5) == 2.5
+    assert [n for n, _ in cam.writes] == ["GainAuto", "Gain"]
+    assert c.changes["gain"] == {"original": 3.0, "value": 2.5}
+    c.set_gain(4.0)
+    assert c.changes["gain"] == {"original": 3.0, "value": 4.0}   # first original kept
 
 
 def test_non_mono8_is_refused_not_changed(marker):

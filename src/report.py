@@ -59,6 +59,7 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
                 canopy_info: dict[str, Any] | None = None,
                 assignment: dict[str, Any] | None = None,
                 warnings: list[str] | None = None,
+                camera_changes: dict[str, Any] | None = None,
                 now: datetime | None = None, subdirs: bool = True) -> Path:
     """Write image, histogram plot and JSON report; return the JSON path.
     subdirs=False writes straight into results_dir (e.g. a clabe session folder)."""
@@ -87,6 +88,8 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
         "canopy_settings": canopy_settings,
         "canopy": canopy_info or {},
         "camera_assignment": assignment,   # how the camera was matched to this position
+        # settings illum-cal changed on the operator's request: field -> {original, value}
+        "camera_changes": camera_changes or {},
         "warnings": warnings or [],
         **result.to_dict(),
     }

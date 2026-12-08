@@ -1,6 +1,8 @@
 """Compare camera settings: Canopy (expected) vs the doc's rules vs the live camera.
 
 Warnings only; nothing here ever blocks a capture or changes a setting.
+`match_targets` / `differences` say what "Match Canopy" would change (gain is
+not part of it: it has its own slider).
 Live settings use Canopy field names (exposure, gain, gamma, binning,
 region_of_interest...) plus exposure_auto, gain_auto, gamma_enabled; the
 camera backend is responsible for that translation.
@@ -46,6 +48,14 @@ def _enum_name(value: Any, enum_name: str) -> str | None:
                 }.get(enum_name, {}).get(int(value))
 
 
+def _f(v: Any) -> Any:
+    """Readable number for messages: 9.89885989 -> 9.9, 12281.0 -> 12281."""
+    try:
+        return f"{round(float(v), 2):g}"
+    except (TypeError, ValueError):
+        return v
+
+
 def _norm(name: str | None) -> str | None:
     """'MONO8' / 'Mono8' -> 'mono8'; 'ADC8BIT' / 'Bit8' -> 'bit8'."""
     if name is None:
@@ -86,7 +96,7 @@ def check_settings(expected: dict[str, Any] | None, live: dict[str, Any] | None,
             if key in live and key in expected and expected[key] is not None \
                     and not _num_eq(live[key], expected[key]):
                 w.append(SettingWarning("camera-vs-canopy", key,
-                                        f"Camera {key} {live[key]} differs from Canopy {expected[key]}. "
+                                        f"Camera {key} {_f(live[key])} differs from Canopy {_f(expected[key])}. "
                                         + POWER_CYCLE_HINT))
         for key, enum in (("pixel_format", "SpinnakerCameraPixelFormat"),
                           ("adc_bit_depth", "SpinnakerCameraAdcBitDepth")):
@@ -112,17 +122,71 @@ def check_settings(expected: dict[str, Any] | None, live: dict[str, Any] | None,
                                     f"Camera {key} is {live[key]}; doc requires {want}."))
     if exp_us is not None and "exposure" in live and not _num_eq(live["exposure"], exp_us):
         w.append(SettingWarning("camera-vs-rules", "exposure",
-                                f"Camera exposure {live['exposure']} µs; doc requires {exp_us} µs."))
+                                f"Camera exposure {_f(live['exposure'])} µs; doc requires {exp_us} µs."))
     if gain_max is not None and "gain" in live and float(live["gain"]) > gain_max:
         w.append(SettingWarning("camera-vs-rules", "gain",
-                                f"Camera gain {live['gain']} is above the doc's maximum {gain_max}."))
+                                f"Camera gain {_f(live['gain'])} is above the doc's maximum {gain_max}."))
     if live.get("gamma_enabled") and "gamma" in live \
             and not _num_eq(live["gamma"], rules.get("gamma", 1)):
         w.append(SettingWarning("camera-vs-rules", "gamma",
-                                f"Camera gamma {live['gamma']} is enabled; doc requires {rules.get('gamma', 1)} or disabled."))
+                                f"Camera gamma {_f(live['gamma'])} is enabled; doc requires {rules.get('gamma', 1)} or disabled."))
     if live.get("trigger_mode_during_capture"):
         w.append(SettingWarning("info", "trigger_mode",
                                 f"TriggerMode is {live['trigger_mode']}; set to "
                                 f"{live['trigger_mode_during_capture']} while capturing "
                                 "(no triggers) and restored when done."))
     return w
+
+
+# -- "Match Canopy": what the non-gain settings should be ------------------------
+
+ADC_NAMES = {"bit8": "Bit8", "bit10": "Bit10", "bit12": "Bit12"}   # -> Spinnaker enum strings
+
+
+def match_targets(expected: dict[str, Any] | None, rules: dict[str, Any]) -> tuple[dict, str]:
+    """Values for the non-gain settings, as (targets, source). From Canopy when
+    known, else from the doc's rules. Keys use the live-settings names.
+    Pixel format is never a target (only Mono8 is supported, never changed)."""
+    t: dict[str, Any] = {"exposure_auto": rules.get("exposure_auto", "Off"),
+                         "gain_auto": rules.get("gain_auto", "Off")}
+    if expected is None:
+        t["exposure"] = rules.get("exposure_time_us")
+        t["gamma_enabled"] = False           # doc: gamma 1 or disabled
+        return {k: v for k, v in t.items() if v is not None}, "doc rules"
+    t["exposure"] = expected.get("exposure")
+    gamma = expected.get("gamma")
+    t["gamma_enabled"] = gamma is not None   # Canopy gamma None: gamma correction off
+    if gamma is not None:
+        t["gamma"] = float(gamma)
+    if expected.get("binning") is not None:
+        t["binning"] = t["binning_vertical"] = int(expected["binning"])
+    adc = _norm(_enum_name(expected.get("adc_bit_depth"), "SpinnakerCameraAdcBitDepth"))
+    if adc in ADC_NAMES:
+        t["adc_bit_depth"] = ADC_NAMES[adc]
+    roi = expected.get("region_of_interest") or {}
+    if roi.get("width") and roi.get("height"):   # 0: full sensor, left alone
+        t["region_of_interest"] = {k: int(roi.get(k) or 0) for k in ("x", "y", "width", "height")}
+    return {k: v for k, v in t.items() if v is not None}, "Canopy"
+
+
+def differences(targets: dict[str, Any], live: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """[{field, camera, target}] for each target the live camera doesn't match."""
+    if not live:
+        return []
+    out = []
+    for key, want in targets.items():
+        if key == "region_of_interest":
+            have = live.get(key) or {}
+            for k, v in want.items():
+                if have.get(k) is not None and have[k] != v:
+                    out.append({"field": f"region_of_interest.{k}", "camera": have[k], "target": v})
+            continue
+        have = live.get(key)
+        if have is None:
+            continue   # the camera has no such node
+        same = _norm(have) == _norm(want) if key == "adc_bit_depth" else \
+            (bool(have) == bool(want) if isinstance(want, bool) else
+             _num_eq(have, want) if isinstance(want, (int, float)) else str(have) == str(want))
+        if not same:
+            out.append({"field": key, "camera": have, "target": want})
+    return out

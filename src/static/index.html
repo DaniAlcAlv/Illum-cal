@@ -69,6 +69,19 @@
   .err { color: var(--fail); }
   .clabe { margin: 12px 20px 0; padding: 10px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
   .clabe.done { background: var(--pass-bg); color: var(--pass); }
+  .adjust ul.diff { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
+  .adjust ul.diff li { padding: 2px 0; } .adjust ul.diff .t { color: var(--accent); font-weight: 600; }
+  .adjust button { padding: 6px 12px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+  .gain { margin-top: 14px; }
+  .gain .row { display: flex; justify-content: space-between; align-items: baseline; }
+  .gain .val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .gain .val.over { color: var(--fail); }
+  .slider { position: relative; padding-bottom: 30px; }
+  .slider input { width: 100%; margin: 8px 0 0; }
+  .slider .mark { position: absolute; top: 30px; transform: translateX(-50%); font-size: 11px; white-space: nowrap; }
+  .slider .mark::before { content: ""; position: absolute; left: 50%; top: -12px; height: 10px; border-left: 2px solid currentColor; }
+  .slider .mark.canopy { color: var(--accent); } .slider .mark.rec { color: var(--warn); }
+  .slider .over-zone { position: absolute; top: 14px; height: 4px; right: 8px; background: var(--fail-bg); border-radius: 2px; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -113,6 +126,19 @@
       <div class="verdict" id="verdict">—</div>
       <table class="checks" id="checks"></table>
       <canvas id="hist" width="680" height="340"></canvas>
+    </div>
+    <div class="panel adjust" id="adjust" hidden>
+      <h2>Adjust camera</h2>
+      <div id="matchBox"></div>
+      <div class="gain">
+        <div class="row"><span>Gain</span><span class="val" id="gainVal">—</span></div>
+        <div class="slider">
+          <div class="over-zone" id="overZone"></div>
+          <input type="range" id="gainSlider" min="0" max="15" step="0.1" value="0">
+          <div id="gainMarks"></div>
+        </div>
+        <div class="hint" id="gainHint"></div>
+      </div>
     </div>
     <div class="panel">
       <div class="toolbar" style="margin-top:0">
@@ -253,7 +279,77 @@ async function loadSettings() {
       `<dt>${label}</dt><dd>${esc(e[k] ?? "off")}${unit}${l[k] !== undefined ? ` <span class="sub">(camera ${esc(l[k])})</span>` : ""}</dd>` : "";
     $("expected").innerHTML = e ? `<dt style="grid-column:1/-1">Expected (Canopy)</dt>` +
       row("exposure", "Exposure", " µs") + row("gain", "Gain") + row("gamma", "Gamma") + row("binning", "Binning") : "";
+    renderAdjust(r);
   } catch (e) { $("warnings").innerHTML = `<li>${esc(e.message)}</li>`; }
+}
+
+// ---------- adjust camera: match Canopy, gain slider ----------
+let G = null, gainTimer = null, gainDragging = false;
+const FIELD = { exposure: "Exposure (µs)", exposure_auto: "Auto exposure", gain_auto: "Auto gain",
+  gamma_enabled: "Gamma correction", gamma: "Gamma", binning: "Binning (horizontal)", binning_vertical: "Binning (vertical)",
+  adc_bit_depth: "ADC bit depth" };
+const fieldName = f => FIELD[f] || f.replace("region_of_interest.", "ROI ");
+const val = v => v === true ? "on" : v === false ? "off" : (typeof v === "number" ? +v.toFixed(2) : v);
+function renderAdjust(r) {
+  $("adjust").hidden = !r.gain;
+  if (!r.gain) return;
+  const m = r.match, d = m.differences;
+  $("matchBox").innerHTML = (d.length === 0
+    ? `<ul class="warn"><li class="ok">Settings match ${esc(m.source)} (gain aside).</li></ul>`
+    : `<div class="hint" style="margin:0 0 6px">Camera differs from ${esc(m.source)}:</div><ul class="diff">${d.map(x =>
+        `<li>${esc(fieldName(x.field))}: ${esc(val(x.camera))} → <span class="t">${esc(val(x.target))}</span></li>`).join("")}</ul>
+       <button id="matchBtn">Match ${esc(m.source)}</button>`)
+    + (r.applied && r.applied.failed.length ? `<ul class="warn" style="margin-top:8px">${r.applied.failed.map(f =>
+        `<li>${esc(fieldName(f.field))}: ${esc(f.error)}</li>`).join("")}</ul>` : "");
+  if ($("matchBtn")) $("matchBtn").onclick = matchCanopy;
+  G = r.gain;
+  const sl = $("gainSlider");
+  sl.max = G.max;
+  if (!gainDragging && G.value != null) sl.value = G.value;
+  const pos = v => `calc(8px + ${v / G.max} * (100% - 16px))`;
+  $("gainMarks").innerHTML = `<span class="mark rec" style="left:${pos(G.recommended_max)}">max ${G.recommended_max}</span>` +
+    (G.canopy != null ? `<span class="mark canopy" style="left:${pos(G.canopy)}">Canopy ${G.canopy}</span>` : "");
+  $("overZone").style.left = pos(G.recommended_max);
+  renderGain(+sl.value);
+}
+function renderGain(v) {
+  const over = v > G.recommended_max;
+  $("gainVal").textContent = v.toFixed(1);
+  $("gainVal").className = "val" + (over ? " over" : "");
+  const notes = [];
+  if (over) notes.push(`Above the recommended maximum (${G.recommended_max}); ideally 0.`);
+  else notes.push("Recommended: 0 to " + G.recommended_max + ", ideally 0.");
+  if (G.canopy != null && Math.abs(v - G.canopy) > 0.05) notes.push(`Canopy has ${G.canopy}: update Canopy if you keep this gain.`);
+  if (G.auto && G.auto !== "Off") notes.push("Auto gain is on; moving the slider turns it off.");
+  $("gainHint").textContent = notes.join(" ");
+}
+async function sendGain(v) {
+  try { const r = await api("/api/gain", { camera: cam, value: v }); G.value = r.gain; G.auto = "Off"; }
+  catch (e) { toast(e.message); }
+}
+$("gainSlider").addEventListener("input", ev => {
+  gainDragging = true;
+  const v = +ev.target.value; renderGain(v);
+  clearTimeout(gainTimer); gainTimer = setTimeout(() => sendGain(v), 120);
+});
+$("gainSlider").addEventListener("change", async ev => {
+  clearTimeout(gainTimer);
+  await sendGain(+ev.target.value);
+  gainDragging = false;
+  if (!live) grab(); loadSettings();
+});
+async function matchCanopy() {
+  try {
+    const r = await api("/api/match", { camera: cam });
+    const n = r.applied.changed.length;
+    toast(n ? `Changed ${n} setting(s) to match ${r.applied.source}.` : "Nothing to change.");
+    if (!live) await grab();
+    // the response is the fresh settings
+    const ws = r.warnings;
+    $("warnings").innerHTML = ws.length === 0 ? `<li class="ok">Camera matches Canopy and the doc's rules.</li>`
+      : ws.map(w => `<li class="${w.source === "info" ? "info" : ""}">${esc(w.message)}</li>`).join("");
+    renderAdjust(r);
+  } catch (e) { toast(e.message); }
 }
 
 // ---------- grab / analyze ----------

@@ -5,6 +5,7 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -167,3 +168,101 @@ def test_manual_assignment_serial_mismatch_warning(tmp_path):
     cam.read_settings = lambda: None
     w = app.settings({"camera": "FaceCamera"})["warnings"]
     assert w[0]["source"] == "assignment" and "11111111" in w[0]["message"]
+
+
+# -- adjust camera: match Canopy, gain slider -----------------------------------
+
+class FakeLive:
+    """A live camera for the web app: auto modes on, gamma on, like the dev Blackfly."""
+
+    def __init__(self, serial="99999999"):
+        self.serial, self.is_open, self.changes = serial, False, {}
+        self.s = {"exposure": 900.0, "exposure_auto": "Continuous", "gain": 0.0,
+                  "gain_auto": "Continuous", "gamma_enabled": True, "gamma": 0.8, "binning": 1,
+                  "binning_vertical": 1, "pixel_format": "Mono8", "adc_bit_depth": "Bit8",
+                  "trigger_mode": "Off",
+                  "region_of_interest": {"x": 0, "y": 0, "width": 720, "height": 540}}
+
+    def grab(self):
+        import numpy as np
+        return np.full((540, 720), 100, np.uint8)
+
+    def read_settings(self):
+        return {"serial_number": self.serial, **self.s}
+
+    def apply_settings(self, targets):
+        changed = []
+        for k, v in targets.items():
+            if k in self.s and self.s[k] != v:
+                self.changes.setdefault(k, {"original": self.s[k]})["value"] = v
+                self.s[k] = v
+                changed.append(k)
+        return {"changed": changed, "failed": []}
+
+    def set_gain(self, v):
+        self.s["gain_auto"] = "Off"
+        self.changes.setdefault("gain", {"original": self.s["gain"]})["value"] = v
+        self.s["gain"] = v
+        return v
+
+    def close(self):
+        self.is_open = False
+
+
+def live_app(tmp_path, expected):
+    cfg = load_config()
+    cfg = cfg.__class__(**{**cfg.__dict__, "results_dir": tmp_path})
+    cam = FakeLive()
+    return App(cfg, "TEST.1-A", {"FrontCamera": cam}, {"FrontCamera": expected} if expected else {},
+               mode="live"), cam
+
+
+def test_match_canopy_and_gain_slider(tmp_path):
+    app, cam = live_app(tmp_path, EXPECTED)
+    r = app.settings({"camera": "FrontCamera"})
+    assert r["match"]["source"] == "Canopy"
+    assert {d["field"] for d in r["match"]["differences"]} == \
+        {"exposure_auto", "gain_auto", "exposure", "gamma_enabled"}   # gain is not part of it
+    assert r["gain"] == {"value": 0.0, "auto": "Continuous", "canopy": 3.0,
+                         "recommended_max": 5.0, "max": 15.0}
+
+    r = app.match({"camera": "FrontCamera"})
+    assert r["match"]["differences"] == [] and r["applied"]["failed"] == []
+    assert cam.s["gamma_enabled"] is False and cam.s["exposure"] == 1000
+
+    assert app.gain({"camera": "FrontCamera", "value": 12.5})["gain"] == 12.5   # above 5 is allowed
+    with pytest.raises(Exception, match="between 0 and 15"):
+        app.gain({"camera": "FrontCamera", "value": 16})
+
+    app.grab({"camera": "FrontCamera", "auto": True})
+    report = json.loads(Path(app.save({"camera": "FrontCamera"})["path"]).read_text())
+    assert report["camera_changes"]["gain"] == {"original": 0.0, "value": 12.5}
+    assert report["camera_changes"]["exposure"]["value"] == 1000
+    assert report["warnings"][0].startswith("Gain 12.50 was used; Canopy has 3.0")
+    assert any("above the doc's maximum" in w for w in report["warnings"])
+
+
+def test_match_without_canopy_uses_doc_rules(tmp_path):
+    app, cam = live_app(tmp_path, None)
+    r = app.settings({"camera": "FrontCamera"})
+    assert r["match"]["source"] == "doc rules" and r["gain"]["canopy"] is None
+    app.match({"camera": "FrontCamera"})
+    assert cam.s["exposure_auto"] == "Off" and cam.s["gamma_enabled"] is False
+
+
+def test_offline_images_cannot_be_adjusted(server):
+    call, _ = server
+    status, body = call("/api/settings", {"camera": "FrontCamera"})
+    assert status == 200 and "gain" not in json.loads(body)
+    status, _ = call("/api/gain", {"camera": "FrontCamera", "value": 1})
+    assert status == 409
+
+
+def test_match_targets_from_canopy_enums_and_roi():
+    from illum_cal.settings_check import match_targets
+    t, src = match_targets({**EXPECTED, "gamma": 1.0, "adc_bit_depth": 0,
+                            "region_of_interest": {"x": 8, "y": 4, "width": 640, "height": 480}}, RULES)
+    assert src == "Canopy" and t["adc_bit_depth"] == "Bit8" and t["gamma_enabled"] is True
+    assert t["region_of_interest"] == {"x": 8, "y": 4, "width": 640, "height": 480}
+    t, _ = match_targets({**EXPECTED, "region_of_interest": {"x": 0, "y": 0, "width": 0, "height": 0}}, RULES)
+    assert "region_of_interest" not in t   # 0x0: full sensor, left alone

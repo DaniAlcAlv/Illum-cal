@@ -12,6 +12,9 @@ API (JSON):
   POST /api/save     {camera, polygon}  save image, plot, JSON to results/
   POST /api/assign   {camera, position} assign a camera to Face/Side/Front
                                         (position null: unassign)
+  POST /api/match    {camera}           set the non-gain settings to Canopy's
+                                        (or the doc's rules without Canopy)
+  POST /api/gain     {camera, value}    gain slider (0 to gain_max x factor)
 
 Cameras whose position is unknown (e.g. Canopy unavailable) are in a pool,
 keyed "SN <serial>". They can be previewed (statistics only, no pass/fail)
@@ -39,7 +42,7 @@ from .camera import Camera
 from .config import CameraTarget, Config
 from .report import save_result
 from .roi import Polygon, detect_gray_card
-from .settings_check import check_settings
+from .settings_check import check_settings, differences, match_targets
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -221,8 +224,59 @@ class App:
             warnings.insert(0, {"source": "info", "field": "position",
                                 "message": "Position unknown: assign this camera to Face, Side "
                                            "or Front to check it against its targets."})
-        return {"camera": self._label(cs), "expected": cs.expected, "live": live,
-                "warnings": warnings}
+        out = {"camera": self._label(cs), "expected": cs.expected, "live": live,
+               "warnings": warnings}
+        if live is not None and hasattr(cs.camera, "apply_settings"):
+            targets, source = match_targets(cs.expected, self.cfg.camera_rules)
+            out["match"] = {"source": source, "differences": differences(targets, live)}
+            out["gain"] = self._gain_info(cs, live)
+            out["changes"] = getattr(cs.camera, "changes", {})
+        return out
+
+    def _gain_range(self) -> tuple[float, float]:
+        rules = self.cfg.camera_rules
+        rec = float(rules.get("gain_max", 5))
+        return rec, rec * float(rules.get("gain_slider_max_factor", 3))
+
+    def _gain_info(self, cs: CameraState, live: dict) -> dict:
+        rec, top = self._gain_range()
+        canopy = (cs.expected or {}).get("gain")
+        return {"value": live.get("gain"), "auto": live.get("gain_auto"),
+                "canopy": None if canopy is None else float(canopy),
+                "recommended_max": rec, "max": top}
+
+    def _live_camera(self, body: dict) -> CameraState:
+        cs = self._cam(body)
+        if cs.camera is None or not hasattr(cs.camera, "apply_settings"):
+            raise ApiError("settings can only be changed on a live camera", 409)
+        self._release_others(cs)
+        return cs
+
+    def match(self, body: dict) -> dict:
+        """Set the non-gain settings to Canopy's (doc rules without Canopy)."""
+        cs = self._live_camera(body)
+        with cs.lock:
+            targets, source = match_targets(cs.expected, self.cfg.camera_rules)
+            result = cs.camera.apply_settings(targets)
+        return {**self.settings(body), "applied": {"source": source, **result}}
+
+    def gain(self, body: dict) -> dict:
+        cs = self._live_camera(body)
+        try:
+            value = float(body.get("value"))
+        except (TypeError, ValueError):
+            raise ApiError("value must be a number")
+        _, top = self._gain_range()
+        if not 0 <= value <= top:
+            raise ApiError(f"gain must be between 0 and {top}")
+        with cs.lock:
+            try:
+                actual = cs.camera.set_gain(value)
+            except Exception as e:
+                if type(e).__name__ == "CameraError":
+                    raise ApiError(str(e), 409)
+                raise
+        return {"camera": self._label(cs), "gain": actual}
 
     def assign(self, body: dict) -> dict:
         """Move a camera to a position (or back to the pool with position null).
@@ -281,7 +335,12 @@ class App:
             poly = self._polygon(body, cs.frame.shape) or cs.polygon
             result = analyze(cs.frame, poly, cs.target, self.cfg.analysis)
             live = cs.camera.read_settings() if cs.camera is not None else None
-            warnings = check_settings(cs.expected, live, self.cfg.camera_rules)
+            warnings = [x.message for x in check_settings(cs.expected, live, self.cfg.camera_rules)
+                        if x.source != "info"]
+            canopy_gain = (cs.expected or {}).get("gain")
+            if live and canopy_gain is not None and live.get("gain") is not None                     and abs(float(live["gain"]) - float(canopy_gain)) > 0.05:
+                warnings.insert(0, f"Gain {live['gain']:.2f} was used; Canopy has {canopy_gain}: "
+                                   f"update Canopy {cs.target.name}.gain if this gain is kept.")
             path = save_result(self.results_dir, self.rig, cs.target, cs.frame, poly, result,
                                subdirs=self.results_subdirs,
                                source=cs.source, camera_settings=live or {},
@@ -290,7 +349,8 @@ class App:
                                             if k in ('environment', 'defaults_source', 'error')},
                                assignment={"how": cs.assigned,
                                            "serial": getattr(cs.camera, "serial", None)},
-                               warnings=[x.message for x in warnings if x.source != "info"])
+                               camera_changes=getattr(cs.camera, "changes", None) or None,
+                               warnings=warnings)
             cs.saved.append(str(path))
             cs.saved_passed = cs.last_passed = result.passed
         return {"camera": cs.target.name, "path": str(path), "passed": result.passed}
@@ -322,7 +382,8 @@ class App:
 
 
 ROUTES = {"/api/grab": App.grab, "/api/analyze": App.analyze, "/api/settings": App.settings,
-          "/api/next": App.next_file, "/api/save": App.save, "/api/assign": App.assign}
+          "/api/next": App.next_file, "/api/save": App.save, "/api/assign": App.assign,
+          "/api/match": App.match, "/api/gain": App.gain}
 
 
 def make_handler(app: App):

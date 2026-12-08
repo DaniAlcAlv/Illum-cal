@@ -24,6 +24,8 @@ def otsu_threshold(img: np.ndarray) -> float:
     mu_t = mu[-1]
     with np.errstate(divide="ignore", invalid="ignore"):
         sigma_b = (mu_t * omega - mu) ** 2 / (omega * (1 - omega))
+    if np.all(np.isnan(sigma_b)):   # flat image (one gray level): no threshold to find
+        return float(np.argmax(hist))
     return float(np.nanargmax(sigma_b))
 
 
