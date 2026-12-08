@@ -181,8 +181,7 @@ class App:
                 "cameras": cams}
 
     def _release_others(self, cs: CameraState) -> None:
-        """Close the other live cameras, so a changed TriggerMode is restored as
-        soon as the operator moves on."""
+        """Close the other live cameras: only the selected one stays open."""
         for other in self._all().values():
             if other is not cs and getattr(other.camera, "is_open", False):
                 with other.lock:

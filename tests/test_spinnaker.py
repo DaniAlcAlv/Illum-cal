@@ -1,7 +1,8 @@
 """SpinnakerNetCamera logic against a fake Spinnaker SDK (no hardware, no DLL).
 
 Key properties: only allowlisted nodes are ever written (never PixelFormat);
-TriggerMode is always restored; other settings change only on request.
+TriggerMode is set Off only when a triggered camera gives no frames; other
+settings change only on request. Nothing is restored; every change is recorded.
 """
 
 import ctypes
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 
 from illum_cal.settings_check import check_settings
-from illum_cal.spinnaker import (CameraError, RestoreMarker, SpinnakerNetCamera,
+from illum_cal.spinnaker import (CameraError, SpinnakerNetCamera,
                                  SETTINGS_NODES, ROI_NODES, WRITABLE_NODES)
 
 
@@ -137,18 +138,13 @@ class FakeSystem:
         return self.cam
 
 
-@pytest.fixture
-def marker(tmp_path):
-    return RestoreMarker(tmp_path / ".trigger_restore.json")
+def make(cam, **kw):
+    return SpinnakerNetCamera(FakeSystem(cam), "123", **kw)
 
 
-def make(cam, marker, **kw):
-    return SpinnakerNetCamera(FakeSystem(cam), "123", marker=marker, **kw)
-
-
-def test_free_running_camera_is_never_written(marker):
+def test_free_running_camera_is_never_written():
     cam = FakeCam(trigger="Off")
-    c = make(cam, marker)
+    c = make(cam)
     img = c.grab()
     assert img.shape == (540, 720) and img.dtype == np.uint8 and img.mean() == 120
     c.read_settings()
@@ -158,9 +154,9 @@ def test_free_running_camera_is_never_written(marker):
     assert not cam.disposed
 
 
-def test_camera_can_be_reopened_after_close(marker):
+def test_camera_can_be_reopened_after_close():
     cam = FakeCam(trigger="Off")
-    c = make(cam, marker)
+    c = make(cam)
     c.grab()
     c.close()
     c.grab()          # e.g. the operator selects this camera again in the UI
@@ -168,42 +164,29 @@ def test_camera_can_be_reopened_after_close(marker):
     assert not cam.disposed and not cam.inited
 
 
-def test_triggered_camera_trigger_off_then_restored(marker):
+def test_triggered_camera_trigger_off_and_left_off():
     cam = FakeCam(trigger="On")
-    c = make(cam, marker)
+    c = make(cam)
     assert c.grab().mean() == 120
     assert cam.writes == [("TriggerMode", "Off")]
-    assert marker.get("123") == "On"           # recorded before the change
-    s = c.read_settings()
-    assert s["trigger_mode"] == "On" and s["trigger_mode_during_capture"] == "Off"
+    assert c.changes["trigger_mode"] == {"original": "On", "value": "Off"}
+    assert c.read_settings()["trigger_mode"] == "Off"
     c.grab()                                    # no second change
+    c.close()                                   # not restored: Bonsai turns it on
     assert cam.writes == [("TriggerMode", "Off")]
-    c.close()
-    assert cam.writes == [("TriggerMode", "Off"), ("TriggerMode", "On")]
-    assert marker.get("123") is None and not marker.path.exists()
 
 
-def test_trigger_policy_never(marker):
+def test_trigger_policy_never():
     cam = FakeCam(trigger="On")
-    c = make(cam, marker, trigger_policy="never")
+    c = make(cam, trigger_policy="never")
     with pytest.raises(CameraError, match="TriggerMode On"):
         c.grab()
     c.close()
     assert cam.writes == []
 
 
-def test_restore_after_killed_process(marker):
-    cam = FakeCam(trigger="Off")               # left Off by a killed run
-    marker.set("123", "On")
-    c = make(cam, marker, trigger_policy="never")
-    c.open()
-    assert cam.writes == [("TriggerMode", "On")]
-    assert marker.get("123") is None
-    c.close()
-
-
-def test_only_allowlisted_nodes_can_be_written(marker):
-    c = make(FakeCam(), marker)
+def test_only_allowlisted_nodes_can_be_written():
+    c = make(FakeCam())
     c.open()
     for node in ("PixelFormat", "TriggerSource", "AcquisitionMode", "DeviceModelName",
                  "DeviceFirmwareVersion"):
@@ -222,9 +205,9 @@ def auto_cam():
     return cam
 
 
-def test_apply_settings_order_and_changes(marker):
+def test_apply_settings_order_and_changes():
     cam = auto_cam()
-    c = make(cam, marker)
+    c = make(cam)
     targets = {"exposure_auto": "Off", "gain_auto": "Off", "exposure": 1000,
                "gamma_enabled": False, "binning": 1, "binning_vertical": 1,
                "region_of_interest": {"x": 0, "y": 0, "width": 720, "height": 540}}
@@ -235,20 +218,20 @@ def test_apply_settings_order_and_changes(marker):
     assert "PixelFormat" not in names and "Gain" not in names
     assert c.changes["exposure"] == {"original": 998.0, "value": 1000.0}
     assert c.changes["gamma_enabled"] == {"original": True, "value": False}
-    c.close()   # not restored on close (only TriggerMode is)
+    c.close()   # not restored on close
     assert cam.nm.nodes["ExposureAuto"]._v == "Off"
 
 
-def test_apply_settings_out_of_range_fails_alone(marker):
+def test_apply_settings_out_of_range_fails_alone():
     cam = auto_cam()
-    c = make(cam, marker)
+    c = make(cam)
     r = c.apply_settings({"exposure_auto": "Off", "exposure": 1e9})
     assert [f["field"] for f in r["failed"]] == ["exposure"] and r["changed"] == ["exposure_auto"]
 
 
-def test_set_gain_turns_auto_gain_off(marker):
+def test_set_gain_turns_auto_gain_off():
     cam = auto_cam()
-    c = make(cam, marker)
+    c = make(cam)
     assert c.set_gain(2.5) == 2.5
     assert [n for n, _ in cam.writes] == ["GainAuto", "Gain"]
     assert c.changes["gain"] == {"original": 3.0, "value": 2.5}
@@ -256,23 +239,23 @@ def test_set_gain_turns_auto_gain_off(marker):
     assert c.changes["gain"] == {"original": 3.0, "value": 4.0}   # first original kept
 
 
-def test_non_mono8_is_refused_not_changed(marker):
+def test_non_mono8_is_refused_not_changed():
     cam = FakeCam(trigger="Off", pixel_format="Mono16")
-    c = make(cam, marker)
+    c = make(cam)
     with pytest.raises(CameraError, match="Mono8"):
         c.grab()
     c.close()
     assert cam.writes == []
 
 
-def test_camera_in_use(marker):
-    c = make(FakeCam(init_error="in use"), marker)
+def test_camera_in_use():
+    c = make(FakeCam(init_error="in use"))
     with pytest.raises(CameraError, match="Close Bonsai"):
         c.open()
 
 
-def test_live_settings_match_canopy(marker):
-    c = make(FakeCam(trigger="Off"), marker)
+def test_live_settings_match_canopy():
+    c = make(FakeCam(trigger="Off"))
     live = c.read_settings()
     c.close()
     expected = {"exposure": 1000, "gain": 3.0, "gamma": None, "binning": 1,

@@ -3,12 +3,12 @@
 HARD RULES
 - Only the nodes in WRITABLE_NODES are ever written; PixelFormat never is.
 - `TriggerMode` is set Off only when a hardware-triggered camera gives no
-  frames (no triggers while Bonsai is closed). It is always restored: in
-  close(), at exit, and, if the process was killed, the next time the camera
-  is opened (from a restore marker file).
+  frames (no triggers while Bonsai is closed).
 - The other settings change only when the operator asks: "Match Canopy"
-  (apply_settings) and the gain slider (set_gain). They are not restored:
-  Bonsai applies the Canopy values at the start of every session anyway.
+  (apply_settings) and the gain slider (set_gain).
+- Nothing is restored afterwards: Bonsai applies the Canopy settings, and
+  turns TriggerMode back on, at the start of every behavior session.
+  Every change is recorded in `changes` (and in the saved reports).
 - The installed SDK is used as is (SpinnakerNET_v140.dll); nothing is
   installed or upgraded.
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import atexit
 import ctypes
-import json
 import os
 import sys
 import threading
@@ -141,43 +140,6 @@ class SpinnakerSystem:
             self.system = None
 
 
-# -- restore marker --------------------------------------------------------------
-
-class RestoreMarker:
-    """Records original TriggerMode values while they are changed, so a killed
-    process can still restore them the next time the camera is opened."""
-
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self._lock = threading.Lock()
-
-    def _read(self) -> dict[str, str]:
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-
-    def get(self, serial: str) -> str | None:
-        with self._lock:
-            return self._read().get(str(serial))
-
-    def set(self, serial: str, original: str) -> None:
-        with self._lock:
-            d = self._read()
-            d[str(serial)] = original
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(d, indent=2), encoding="utf-8")
-
-    def clear(self, serial: str) -> None:
-        with self._lock:
-            d = self._read()
-            if d.pop(str(serial), None) is not None:
-                if d:
-                    self.path.write_text(json.dumps(d, indent=2), encoding="utf-8")
-                else:
-                    self.path.unlink(missing_ok=True)
-
-
 # -- camera ------------------------------------------------------------------------
 
 # Canopy field name -> (Spinnaker node, kind)
@@ -215,22 +177,21 @@ class SpinnakerNetCamera:
     """A camera opened by serial. Opens lazily, can be closed and reopened.
 
     trigger_policy:
-      "auto"  - if TriggerMode is On and no frame arrives, set it Off (restored on close)
+      "auto"  - if TriggerMode is On and no frame arrives, set it Off
       "never" - never touch TriggerMode; a triggered camera without triggers times out
     """
 
-    def __init__(self, system: SpinnakerSystem, serial: str, *, marker: RestoreMarker,
+    def __init__(self, system: SpinnakerSystem, serial: str, *,
                  trigger_policy: str = "auto", grab_timeout_ms: int = 1000):
         if trigger_policy not in ("auto", "never"):
             raise ValueError("trigger_policy must be 'auto' or 'never'")
         self.system, self.serial = system, str(serial)
-        self.marker, self.trigger_policy = marker, trigger_policy
+        self.trigger_policy = trigger_policy
         self.grab_timeout_ms = int(grab_timeout_ms)
         self._cam = None
         self._nodemap = None
-        self._original_trigger: str | None = None
-        # Settings changed on the operator's request: field -> {original, value}.
-        # Not restored (Bonsai applies Canopy at session start); reported.
+        # Settings changed by illum-cal: field -> {original, value}. Not
+        # restored (Bonsai applies Canopy at session start); reported.
         self.changes: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         system._cameras.add(self)
@@ -259,9 +220,6 @@ class SpinnakerNetCamera:
         if kind == "IBool":
             return bool(v)
         return str(v)
-
-    def _write_enum(self, name: str, value: str) -> None:
-        self._write(name, "IEnum", value)
 
     def _write(self, name: str, kind: str, value: Any) -> None:
         if name not in WRITABLE_NODES:  # hard rule: never change other settings
@@ -304,13 +262,6 @@ class SpinnakerNetCamera:
                 raise CameraError(f"cannot open camera {self.serial}: {e}. "
                                   "Close Bonsai and SpinView and try again.") from e
             self._cam, self._nodemap = cam, cam.GetNodeMap()
-            # A previous run was killed while TriggerMode was changed: restore it now.
-            pending = self.marker.get(self.serial)
-            if pending is not None:
-                if self._read("TriggerMode", "IEnum") != pending:
-                    self._stop()
-                    self._write_enum("TriggerMode", pending)
-                self.marker.clear(self.serial)
 
     def close(self) -> None:
         with self._lock:
@@ -318,7 +269,6 @@ class SpinnakerNetCamera:
                 return
             try:
                 self._stop()
-                self._restore_trigger()
             finally:
                 # DeInit only: the camera object belongs to the system's camera
                 # list (disposing it breaks reopening); released on system close.
@@ -338,24 +288,11 @@ class SpinnakerNetCamera:
         if self._cam is not None and self._cam.IsStreaming():
             self._cam.EndAcquisition()
 
-    def _restore_trigger(self) -> None:
-        if self._original_trigger is None:
-            return
-        self._stop()
-        self._write_enum("TriggerMode", self._original_trigger)
-        self.marker.clear(self.serial)
-        self._original_trigger = None
-
     def _trigger_off(self) -> None:
-        original = self._read("TriggerMode", "IEnum")
-        self.marker.set(self.serial, original)   # before changing anything
+        """No triggers while Bonsai is closed: let the camera run freely.
+        Bonsai turns TriggerMode back on when it starts a session."""
         self._stop()
-        self._write_enum("TriggerMode", "Off")
-        self._original_trigger = original
-
-    @property
-    def trigger_changed(self) -> bool:
-        return self._original_trigger is not None
+        self._set("trigger_mode", "TriggerMode", "IEnum", "Off")
 
     # -- operator-requested changes -------------------------------------------
     def apply_settings(self, targets: dict[str, Any]) -> dict[str, Any]:
@@ -412,10 +349,6 @@ class SpinnakerNetCamera:
             for key, (name, kind) in SETTINGS_NODES.items():
                 s[key] = self._read(name, kind)
             s["region_of_interest"] = {k: self._read(n, "IInteger") for k, n in ROI_NODES.items()}
-            if self._original_trigger is not None:
-                # Report the camera's own trigger mode, not our temporary change.
-                s["trigger_mode"] = self._original_trigger
-                s["trigger_mode_during_capture"] = "Off"
             return s
 
     def grab(self) -> np.ndarray:
@@ -433,7 +366,7 @@ class SpinnakerNetCamera:
                 if not _is_timeout(e):
                     raise
                 trig = self._read("TriggerMode", "IEnum")
-                if trig != "On" or self.trigger_policy != "auto" or self.trigger_changed:
+                if trig != "On" or self.trigger_policy != "auto":
                     raise CameraError(f"no frame from camera {self.serial} within "
                                       f"{self.grab_timeout_ms} ms (TriggerMode {trig})") from e
             self._trigger_off()

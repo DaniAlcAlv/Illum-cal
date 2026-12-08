@@ -130,11 +130,6 @@ def check_settings(expected: dict[str, Any] | None, live: dict[str, Any] | None,
             and not _num_eq(live["gamma"], rules.get("gamma", 1)):
         w.append(SettingWarning("camera-vs-rules", "gamma",
                                 f"Camera gamma {_f(live['gamma'])} is enabled; doc requires {rules.get('gamma', 1)} or disabled."))
-    if live.get("trigger_mode_during_capture"):
-        w.append(SettingWarning("info", "trigger_mode",
-                                f"TriggerMode is {live['trigger_mode']}; set to "
-                                f"{live['trigger_mode_during_capture']} while capturing "
-                                "(no triggers) and restored when done."))
     return w
 
 

@@ -8,8 +8,8 @@ clabe's web UI, or in the browser from a terminal client). The operator checks
 Face, Side and Front and saves each one, then clicks **Done**. If a position
 did not pass, the step offers to go back to the cameras or to continue anyway
 (with a warning). Whatever happens (Done, failure, cancel), the server is
-stopped and the cameras are closed in this process, so a changed TriggerMode
-is restored before the next step (e.g. Bonsai) runs.
+stopped and the cameras are closed in this process, so they are free for the
+next step (e.g. Bonsai, which re-applies the Canopy settings and TriggerMode).
 
 Reports go straight into <session folder>/illum-cal/, plus summary.json; the
 step returns the summary, which clabe records with the run.
@@ -125,7 +125,7 @@ def illumination_check(*, config: str | Path | None = None,
         finally:
             if server is not None:
                 server.stop()
-            app.close()            # restores TriggerMode if it was changed
+            app.close()            # frees the cameras
             if system is not None:
                 system.close()
 

@@ -47,7 +47,7 @@ def shrink_polygon(poly: Polygon, margin_fraction: float) -> Polygon:
     return [tuple(map(float, c + (p - c) * (1 - margin_fraction))) for p in pts]
 
 
-def detect_gray_card(img: np.ndarray, margin_fraction: float = 0.08) -> Polygon:
+def detect_gray_card(img: np.ndarray, margin_fraction: float = 0.05) -> Polygon:
     """Return a polygon around the gray card (a quadrilateral)."""
     if img.ndim != 2:
         raise ValueError("expected a single-channel (Mono8) image")

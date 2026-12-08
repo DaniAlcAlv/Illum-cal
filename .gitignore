@@ -11,3 +11,6 @@ build/
 CLAUDE.md
 docs/
 examples/
+
+# clabe run cache (written to the folder clabe runs from)
+.cache/

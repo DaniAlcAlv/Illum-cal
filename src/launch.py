@@ -66,14 +66,13 @@ def live_cameras(cfg: Config, expected: dict, overrides: dict[str, str]):
     """SpinnakerNetCamera per configured camera with a known serial (opened
     lazily), plus the connected cameras no position claims (unknown position,
     e.g. when Canopy is unavailable)."""
-    from .spinnaker import RestoreMarker, SpinnakerNetCamera, SpinnakerSystem
+    from .spinnaker import SpinnakerNetCamera, SpinnakerSystem
 
     cap = cfg.capture
     system = SpinnakerSystem(cap.get("spinnaker_dll_dir"))
-    marker = RestoreMarker(cfg.results_dir / ".trigger_restore.json")
     connected = set(system.serials())
-    marker_kw = dict(marker=marker, trigger_policy=cap.get("trigger_policy", "auto"),
-                     grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
+    cam_kw = dict(trigger_policy=cap.get("trigger_policy", "auto"),
+                  grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
     cameras, missing = {}, []
     for name, target in cfg.cameras.items():
         serial = overrides.get(name) or overrides.get(target.position) \
@@ -83,9 +82,9 @@ def live_cameras(cfg: Config, expected: dict, overrides: dict[str, str]):
         elif str(serial) not in connected:
             missing.append(f"{name}: camera {serial} not connected")
         else:
-            cameras[name] = SpinnakerNetCamera(system, str(serial), **marker_kw)
+            cameras[name] = SpinnakerNetCamera(system, str(serial), **cam_kw)
     used = {c.serial for c in cameras.values()}
-    unassigned = [SpinnakerNetCamera(system, s, **marker_kw)
+    unassigned = [SpinnakerNetCamera(system, s, **cam_kw)
                   for s in sorted(connected) if s not in used]
     return system, cameras, unassigned, missing, sorted(connected)
 
@@ -116,7 +115,7 @@ def build_app(cfg: Config, rig: str | None, *, images: list[str] | None = None,
               serials: dict[str, str] | None = None, log: Log = _stderr,
               **app_kwargs: Any):
     """Return (App, spinnaker system or None). The caller closes both:
-    app.close() (restores TriggerMode), then system.close()."""
+    app.close(), then system.close()."""
     from .server import App
 
     expected, canopy_info = canopy_lookup(cfg, rig, no_canopy, log)

@@ -15,8 +15,9 @@ canopy:
 # Live capture (Spinnaker SDK 1.29.0.5 via pythonnet; the SDK is never changed).
 capture:
   spinnaker_dll_dir: 'C:/Program Files/Point Grey Research/Spinnaker/bin64/vs2015'
-  # auto: if a hardware-triggered camera gives no frame, set TriggerMode Off while
-  #       capturing and restore it afterwards. never: leave TriggerMode alone.
+  # auto: if a hardware-triggered camera gives no frame (no triggers while Bonsai is
+  #       closed), set TriggerMode Off. Not restored: Bonsai turns it back on when it
+  #       starts a session. never: leave TriggerMode alone.
   trigger_policy: auto
   grab_timeout_ms: 1000
 
@@ -43,9 +44,9 @@ camera_rules:
   gain_max: 5                      # ideally 0; the slider marks it
   gain_slider_max_factor: 3        # the gain slider goes up to gain_max x 3
   gamma: 1                         # or gamma disabled
-  # Settings change only on the operator's request ("Match Canopy", gain slider) and
-  # are not restored. TriggerMode is changed only to capture without triggers, and is
-  # always restored. PixelFormat is never changed.
+  # Settings change only on the operator's request ("Match Canopy", gain slider), and
+  # TriggerMode only to capture without triggers. Nothing is restored: Bonsai applies
+  # the Canopy settings at session start. PixelFormat is never changed.
 
 # Per-camera targets. Keys match Canopy camera names.
 cameras:

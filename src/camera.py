@@ -1,8 +1,8 @@
 """Camera backends.
 
 `FileCamera` replays .bmp files for offline development and tests.
-`SpinnakerNetCamera` (pythonnet + SpinnakerNET_v140.dll, SDK 1.29) comes in
-phase 5; it must never change settings except TriggerMode (restored on close).
+`SpinnakerNetCamera` (spinnaker.py: pythonnet + SpinnakerNET_v140.dll, SDK 1.29)
+is the live backend.
 """
 
 from __future__ import annotations
