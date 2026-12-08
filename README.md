@@ -39,7 +39,15 @@ The server listens on `127.0.0.1` only.
 - **Live** (default): each camera is opened by the serial number Canopy gives for this rig. `--serial FaceCamera=25354654` overrides a serial. **Close Bonsai and SpinView first**, because only one program can open a camera. Selecting another camera closes the previous one.
 - **Offline** (`--images`): each camera gets the images whose file name contains face, side or front, and **Next image** steps through them.
 
-Other options: `--port`, `--no-browser`, `--no-canopy`.
+**If Canopy is unavailable** (it's down, the rig isn't in Canopy, or no rig id is set), the program still starts with every connected camera. Cameras that don't match a Canopy serial are listed under **Position unknown**, by serial number:
+
+1. Click one to preview it. The page shows its statistics but no PASS/FAIL, because the targets depend on the position.
+2. Identify it from the image, then pick Face, Side or Front in its **Assign as** menu. It then gets that position's targets. Assigning a camera to a position that already has one sends the old one back to the list, and **unassign** does the same.
+3. Saving needs a position. The report records how the camera was matched (`camera_assignment`: `canopy` or `manual`, plus its serial).
+
+If Canopy lists a different serial for a position than the camera you assigned, the settings panel warns about it.
+
+Other options: `--port`, `--no-browser`, `--no-canopy`, and `--unassigned` (with `--images`: start with every position unknown, to try the assign flow).
 
 ### Check live camera settings
 

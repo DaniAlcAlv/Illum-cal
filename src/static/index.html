@@ -31,6 +31,12 @@
   .cams .name { font-weight: 600; }
   .cams .sub { color: var(--muted); font-size: 12px; }
   .cams .saved { margin-left: auto; font-size: 12px; color: var(--pass); }
+  .cams .assign { display: flex; gap: 6px; align-items: center; margin: -2px 0 10px 30px; font-size: 12px; color: var(--muted); }
+  .cams .assign { white-space: nowrap; }
+  .cams .assign select { font: inherit; padding: 2px 4px; max-width: 150px; }
+  .cams .assign a { color: var(--accent); cursor: pointer; }
+  .cams h3 { font-size: 12px; color: var(--warn); margin: 14px 0 6px; font-weight: 600; }
+  .verdict.unknown { background: var(--warn-bg); color: var(--warn); font-size: 18px; }
 
   dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
   dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; } dl.kv .sub { color: var(--muted); font-size: 12px; }
@@ -147,19 +153,62 @@ async function loadState() {
   renderCams();
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
+const slots = () => S.cameras.filter(c => c.position);
+const pool = () => S.cameras.filter(c => !c.position);
 function renderCams() {
-  $("cams").innerHTML = "";
-  for (const c of S.cameras) {
+  const box = $("cams");
+  box.innerHTML = "";
+  const hasPool = pool().length > 0;
+  for (const c of slots()) {
     const b = document.createElement("button");
     b.disabled = !c.available;
     b.className = c.name === cam ? "active" : "";
     const dot = c.last_passed === true ? "pass" : c.last_passed === false ? "fail" : "";
+    const sub = c.available ? `${esc(c.name)} · ${c.serial ? "SN " + esc(c.serial) : "no serial"}${c.assigned === "manual" ? " · assigned by hand" : ""}`
+      : (hasPool ? "no camera: assign one below" : `${esc(c.name)} · ${c.expected_serial ? "SN " + esc(c.expected_serial) + " not found" : "no camera"}`);
     b.innerHTML = `<span class="dot ${dot}"></span><span><span class="name">${esc(c.position)}</span><br>
-      <span class="sub">${esc(c.name)} · ${c.serial ? "SN " + esc(c.serial) : "no serial"}</span></span>
+      <span class="sub">${sub}</span></span>
       ${c.saved.length ? `<span class="saved">✓ saved${c.saved.length > 1 ? " ×" + c.saved.length : ""}</span>` : ""}`;
     b.onclick = () => select(c.name);
-    $("cams").appendChild(b);
+    box.appendChild(b);
+    if (c.assigned === "manual") {
+      const row = document.createElement("div");
+      row.className = "assign";
+      row.innerHTML = `<a>unassign</a>`;
+      row.querySelector("a").onclick = () => assign(c.name, null);
+      box.appendChild(row);
+    }
   }
+  if (hasPool) {
+    box.insertAdjacentHTML("beforeend", `<h3>Position unknown: preview, then assign</h3>`);
+    for (const c of pool()) {
+      const b = document.createElement("button");
+      b.className = c.name === cam ? "active" : "";
+      b.innerHTML = `<span class="dot"></span><span><span class="name">Camera ?</span><br><span class="sub">SN ${esc(c.serial)}</span></span>`;
+      b.onclick = () => select(c.name);
+      box.appendChild(b);
+      const row = document.createElement("div");
+      row.className = "assign";
+      row.innerHTML = `Assign as <select><option value="">…</option>${slots().map(sl =>
+        `<option value="${esc(sl.name)}">${esc(sl.position)}${sl.available ? " (replaces SN " + esc(sl.serial) + ")" : ""}</option>`).join("")}</select>`;
+      row.querySelector("select").onchange = ev => ev.target.value && assign(c.name, ev.target.value);
+      box.appendChild(row);
+    }
+  }
+}
+
+async function assign(key, position) {
+  setLive(false);
+  try {
+    const moved = S.cameras.find(c => c.name === key);
+    S = await api("/api/assign", { camera: key, position });
+    renderCams();
+    if (position) await select(position);
+    else {
+      const back = pool().find(c => c.serial === moved.serial);
+      if (back) await select(back.name);
+    }
+  } catch (e) { toast(e.message); }
 }
 const camInfo = () => S.cameras.find(c => c.name === cam);
 
@@ -167,7 +216,9 @@ async function select(name) {
   cam = name; polygon = null; last = null;
   renderCams();
   const c = camInfo(), h = c.hardware, t = c.targets;
-  $("hw").innerHTML = [
+  $("hw").innerHTML = !c.position
+    ? `<dd style="grid-column:1/-1">Position unknown. Look at the image to identify this camera, then assign it to Face, Side or Front.</dd>`
+    : [
     ["Lens", h.lens], ["Aperture", h.aperture],
     ["Focus", h.focus_range_m ? `${h.focus_range_m[0]}–${h.focus_range_m[1]} m` : null],
     ["IR filter", h.ir_filter === null ? null : (h.ir_filter ? "yes" : "no")],
@@ -184,8 +235,7 @@ async function loadSettings() {
     const r = await api("/api/settings", { camera: cam });
     const ws = r.warnings;
     $("warnings").innerHTML = ws.length === 0 ? `<li class="ok">Camera matches Canopy and the doc's rules.</li>`
-      : ws.map(w => `<li class="${w.source === "info" ? "info" : ""}">${esc(w.message)}</li>`).join("");
-    const e = r.expected, l = r.live || {};
+      : ws.map(w => `<li class="${w.source === "info" ? "info" : ""}">${esc(w.message)}</li>`).join("");    const e = r.expected, l = r.live || {};
     const row = (k, label, unit = "") => e && e[k] !== undefined ?
       `<dt>${label}</dt><dd>${esc(e[k] ?? "off")}${unit}${l[k] !== undefined ? ` <span class="sub">(camera ${esc(l[k])})</span>` : ""}</dd>` : "";
     $("expected").innerHTML = e ? `<dt style="grid-column:1/-1">Expected (Canopy)</dt>` +
@@ -221,6 +271,16 @@ function show(r) {
 const LABELS = { mean: "Mean", std: "Std dev", mode_mean_diff: "|mode − mean|", saturation: "Saturated" };
 function renderResult(res) {
   const v = $("verdict");
+  if (res.passed === null) {
+    const s = res.stats;
+    v.textContent = "Assign a position to check";
+    v.className = "verdict unknown";
+    $("checks").innerHTML = [["Mean", fmt(s.mean)], ["Std dev", fmt(s.std)], ["|mode − mean|", fmt(s.mode_mean_diff)],
+      ["Saturated", (100 * s.saturated_fraction).toFixed(2) + " %"], ["Mode", s.mode]]
+      .map(([k, val]) => `<tr><td>${k}</td><td class="v">${val}</td><td class="lim"></td></tr>`).join("");
+    drawHist(s);
+    return;
+  }
   v.textContent = res.passed ? "PASS" : "FAIL";
   v.className = "verdict " + (res.passed ? "pass" : "fail");
   $("checks").innerHTML = res.checks.map(c => {
@@ -253,8 +313,10 @@ function drawHist(s) {
   const c = $("hist"), g = c.getContext("2d"), W = c.width, H = c.height, pad = 34, padR = 22;
   g.clearRect(0, 0, W, H);
   const t = camInfo().targets, max = Math.max(...s.histogram) || 1, xs = v => pad + (W - pad - padR) * v / 255;
-  g.fillStyle = "rgba(21,128,61,.14)";
-  g.fillRect(xs(t.histogram_mean[0]), 6, xs(t.histogram_mean[1]) - xs(t.histogram_mean[0]), H - pad - 6);
+  if (t) {
+    g.fillStyle = "rgba(21,128,61,.14)";
+    g.fillRect(xs(t.histogram_mean[0]), 6, xs(t.histogram_mean[1]) - xs(t.histogram_mean[0]), H - pad - 6);
+  }
   g.fillStyle = "#4b5563";
   const bw = (W - pad - padR) / 256;
   s.histogram.forEach((n, i) => { const h = (H - pad - 8) * n / max; g.fillRect(xs(i), H - pad - h, Math.max(1, bw), h); });
@@ -305,6 +367,7 @@ $("next").onclick = async () => { polygon = null; try { show(await api("/api/nex
 
 async function save(goNext) {
   if (!cam || !last) return toast("Nothing to save yet.");
+  if (!camInfo().position) return toast("Assign this camera to Face, Side or Front first.");
   try {
     const r = await api("/api/save", { camera: cam, polygon });
     const c = camInfo(); c.saved.push(r.path); c.last_passed = r.passed;
@@ -312,7 +375,7 @@ async function save(goNext) {
     toast(`Saved ${c.position} (${r.passed ? "PASS" : "FAIL"})`);
     renderCams();
     if (goNext) {
-      const avail = S.cameras.filter(x => x.available), i = avail.findIndex(x => x.name === cam);
+      const avail = slots().filter(x => x.available), i = avail.findIndex(x => x.name === cam);
       const nxt = avail.slice(i + 1).find(x => !x.saved.length) || avail.find(x => !x.saved.length);
       if (nxt) await select(nxt.name); else toast("All cameras saved.");
     }

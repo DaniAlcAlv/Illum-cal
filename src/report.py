@@ -57,6 +57,7 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
                 camera_settings: dict[str, Any] | None = None,
                 canopy_settings: dict[str, Any] | None = None,
                 canopy_info: dict[str, Any] | None = None,
+                assignment: dict[str, Any] | None = None,
                 warnings: list[str] | None = None,
                 now: datetime | None = None) -> Path:
     """Write image, histogram plot and JSON report; return the JSON path."""
@@ -84,6 +85,7 @@ def save_result(results_dir: Path, rig: str, target: CameraTarget, img: np.ndarr
         "camera_settings": camera_settings or {},
         "canopy_settings": canopy_settings,
         "canopy": canopy_info or {},
+        "camera_assignment": assignment,   # how the camera was matched to this position
         "warnings": warnings or [],
         **result.to_dict(),
     }

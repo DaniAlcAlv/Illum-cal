@@ -118,3 +118,52 @@ def test_web_errors(server):
     call("/api/grab", {"camera": "FrontCamera"})
     assert call("/api/analyze", {"camera": "FrontCamera", "polygon": [[1, 2]]})[0] == 400
     assert call("/nope")[0] == 404
+
+
+@needs_examples
+def test_unknown_positions_assign_flow(tmp_path):
+    """Canopy unavailable: cameras start in the pool, can be previewed,
+    assigned, swapped and unassigned."""
+    cfg = load_config()
+    cfg = cfg.__class__(**{**cfg.__dict__, "results_dir": tmp_path})
+    a = FileCamera([EXAMPLES / "14D face.bmp"], serial="AAA", cycle=False)
+    b = FileCamera([EXAMPLES / "14D front.bmp"], serial="BBB", cycle=False)
+    app = App(cfg, "unknown-rig", {}, None, mode="live", canopy_info={"error": "down"},
+              unassigned=[a, b])
+
+    st = app.state()
+    assert [c["name"] for c in st["cameras"] if c["position"] is None] == ["SN AAA", "SN BBB"]
+    assert not any(c["available"] for c in st["cameras"] if c["position"])
+
+    r = app.grab({"camera": "SN AAA", "auto": True})      # preview: stats only
+    assert r["result"]["passed"] is None and r["result"]["checks"] == []
+    with pytest.raises(Exception, match="assign"):
+        app.save({"camera": "SN AAA"})
+    w = app.settings({"camera": "SN AAA"})["warnings"]
+    assert w[0]["field"] == "position"
+
+    st = app.assign({"camera": "SN AAA", "position": "FaceCamera"})
+    face = next(c for c in st["cameras"] if c["name"] == "FaceCamera")
+    assert face["available"] and face["serial"] == "AAA" and face["assigned"] == "manual"
+    assert "SN AAA" not in [c["name"] for c in st["cameras"]]
+    r = app.grab({"camera": "FaceCamera", "auto": True})
+    assert r["result"]["passed"] is True
+    saved = json.loads(open(app.save({"camera": "FaceCamera"})["path"]).read())
+    assert saved["camera_assignment"] == {"how": "manual", "serial": "AAA"}
+
+    # Assigning BBB to Face puts AAA back in the pool.
+    st = app.assign({"camera": "SN BBB", "position": "FaceCamera"})
+    assert [c["name"] for c in st["cameras"] if c["position"] is None] == ["SN AAA"]
+    # Unassign.
+    st = app.assign({"camera": "FaceCamera", "position": None})
+    assert sorted(c["name"] for c in st["cameras"] if c["position"] is None) == ["SN AAA", "SN BBB"]
+
+
+def test_manual_assignment_serial_mismatch_warning(tmp_path):
+    cfg = load_config()
+    cam = FileCamera([REPO_ROOT / "pyproject.toml"], serial="ZZZ")   # never grabbed
+    app = App(cfg, "TEST.1-A", {}, {"FaceCamera": EXPECTED}, mode="live", unassigned=[cam])
+    app.assign({"camera": "SN ZZZ", "position": "FaceCamera"})
+    cam.read_settings = lambda: None
+    w = app.settings({"camera": "FaceCamera"})["warnings"]
+    assert w[0]["source"] == "assignment" and "11111111" in w[0]["message"]

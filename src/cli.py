@@ -121,13 +121,17 @@ def _parse_serials(items: list[str] | None) -> dict[str, str]:
 
 
 def _live_cameras(cfg, expected: dict, overrides: dict[str, str]):
-    """SpinnakerNetCamera per configured camera with a known serial (opened lazily)."""
+    """SpinnakerNetCamera per configured camera with a known serial (opened
+    lazily), plus the connected cameras no position claims (unknown position,
+    e.g. when Canopy is unavailable)."""
     from .spinnaker import RestoreMarker, SpinnakerSystem, SpinnakerNetCamera
 
     cap = cfg.capture
     system = SpinnakerSystem(cap.get("spinnaker_dll_dir"))
     marker = RestoreMarker(cfg.results_dir / ".trigger_restore.json")
     connected = set(system.serials())
+    marker_kw = dict(marker=marker, trigger_policy=cap.get("trigger_policy", "auto"),
+                     grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
     cameras, missing = {}, []
     for name, target in cfg.cameras.items():
         serial = overrides.get(name) or overrides.get(target.position) \
@@ -137,11 +141,11 @@ def _live_cameras(cfg, expected: dict, overrides: dict[str, str]):
         elif str(serial) not in connected:
             missing.append(f"{name}: camera {serial} not connected")
         else:
-            cameras[name] = SpinnakerNetCamera(
-                system, str(serial), marker=marker,
-                trigger_policy=cap.get("trigger_policy", "auto"),
-                grab_timeout_ms=cap.get("grab_timeout_ms", 1000))
-    return system, cameras, missing, sorted(connected)
+            cameras[name] = SpinnakerNetCamera(system, str(serial), **marker_kw)
+    used = {c.serial for c in cameras.values()}
+    unassigned = [SpinnakerNetCamera(system, s, **marker_kw)
+                  for s in sorted(connected) if s not in used]
+    return system, cameras, unassigned, missing, sorted(connected)
 
 
 def cmd_serve(args) -> int:
@@ -163,24 +167,32 @@ def cmd_serve(args) -> int:
             print("No images matched Face/Side/Front by file name.", file=sys.stderr)
             return 2
         mode = "offline"
+        unassigned = []
+        if args.unassigned:   # simulate "positions unknown" (e.g. Canopy down)
+            unassigned, cameras = list(cameras.values()), {}
+            for i, cam in enumerate(unassigned, 1):
+                cam.serial = f"file-{i}"   # neutral: don't reveal the position
     else:
         from .spinnaker import SpinnakerUnavailable
         try:
-            _system, cameras, missing, connected = _live_cameras(
+            _system, cameras, unassigned, missing, connected = _live_cameras(
                 cfg, expected, _parse_serials(args.serial))
         except SpinnakerUnavailable as e:
             print(f"Spinnaker: {e}", file=sys.stderr)
             return 1
         for m in missing:
             print(f"  ! {m}", file=sys.stderr)
-        if not cameras:
-            print(f"No usable cameras (connected: {connected or 'none'}). "
-                  "Use --images for offline images.", file=sys.stderr)
+        if not cameras and not unassigned:
+            print("No cameras connected. Use --images for offline images.", file=sys.stderr)
             return 1
+        if unassigned:
+            print(f"  {len(unassigned)} camera(s) with unknown position "
+                  f"({', '.join(c.serial for c in unassigned)}): assign them in the browser.",
+                  file=sys.stderr)
         mode = "live"
 
     app = App(cfg, rig or "unknown-rig", cameras, expected, mode=mode,
-              canopy_info=canopy_info)
+              canopy_info=canopy_info, unassigned=unassigned)
     serve(app, host=args.host, port=args.port, open_browser=not args.no_browser)
     return 0
 
@@ -193,8 +205,8 @@ def cmd_check_settings(args) -> int:
     rig = args.rig or cfg.rig_id()
     expected, info = _canopy_lookup(cfg, rig)
     try:
-        system, cameras, missing, connected = _live_cameras(cfg, expected,
-                                                            _parse_serials(args.serial))
+        system, cameras, unassigned, missing, connected = _live_cameras(
+            cfg, expected, _parse_serials(args.serial))
     except SpinnakerUnavailable as e:
         print(f"Spinnaker: {e}", file=sys.stderr)
         return 1
@@ -203,7 +215,9 @@ def cmd_check_settings(args) -> int:
         print(f"  ! {m}")
     n_warn = 0
     try:
-        for name, cam in cameras.items():
+        todo = list(cameras.items()) + [(f"SN {c.serial} (position unknown)", c)
+                                        for c in unassigned]
+        for name, cam in todo:
             try:
                 live = cam.read_settings()
             except CameraError as e:
@@ -250,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--host", default="127.0.0.1", help="bind address (default: local only)")
     w.add_argument("--no-browser", action="store_true", help="do not open a browser")
     w.add_argument("--no-canopy", action="store_true", help="skip the Canopy lookup")
+    w.add_argument("--unassigned", action="store_true",
+                   help="with --images: start with positions unknown (to try the assign flow)")
     w.add_argument("--serial", nargs="+", metavar="NAME=SERIAL",
                    help="override serials, e.g. FaceCamera=25354654")
     w.set_defaults(func=cmd_serve)

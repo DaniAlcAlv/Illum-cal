@@ -10,6 +10,12 @@ API (JSON):
   POST /api/settings {camera}           settings warnings
   POST /api/next     {camera}           next file (offline images only)
   POST /api/save     {camera, polygon}  save image, plot, JSON to results/
+  POST /api/assign   {camera, position} assign a camera to Face/Side/Front
+                                        (position null: unassign)
+
+Cameras whose position is unknown (e.g. Canopy unavailable) are in a pool,
+keyed "SN <serial>". They can be previewed (statistics only, no pass/fail)
+and assigned to a position, which gives them that position's targets.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ import io
 import json
 import threading
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,7 +34,7 @@ import numpy as np
 from PIL import Image
 
 from . import __version__
-from .analysis import analyze
+from .analysis import analyze, compute_stats
 from .camera import Camera
 from .config import CameraTarget, Config
 from .report import save_result
@@ -46,9 +52,10 @@ class ApiError(Exception):
 
 @dataclass
 class CameraState:
-    target: CameraTarget
+    target: CameraTarget | None               # None: position unknown (pool)
     camera: Camera | None
     expected: dict[str, Any] | None          # Canopy (+ model defaults)
+    assigned: str = "canopy"                  # canopy | manual | file | unknown
     frame: np.ndarray | None = None
     polygon: Polygon | None = None
     source: str | None = None
@@ -60,20 +67,38 @@ class CameraState:
 class App:
     def __init__(self, cfg: Config, rig: str, cameras: dict[str, Camera | None],
                  expected: dict[str, dict[str, Any]] | None = None, *,
-                 mode: str = "offline", canopy_info: dict[str, Any] | None = None):
+                 mode: str = "offline", canopy_info: dict[str, Any] | None = None,
+                 unassigned: list[Camera] | None = None):
         self.cfg, self.rig, self.mode = cfg, rig, mode
         self.canopy_info = canopy_info or {}
         expected = expected or {}
+        how = "file" if mode == "offline" else "canopy"
         self.cams = {name: CameraState(target=t, camera=cameras.get(name),
-                                       expected=expected.get(name))
+                                       expected=expected.get(name), assigned=how)
                      for name, t in cfg.cameras.items()}
+        self.pool: dict[str, CameraState] = {}
+        for cam in unassigned or []:
+            self._to_pool(cam)
+        self._assign_lock = threading.Lock()
 
     # -- helpers -----------------------------------------------------------
+    def _all(self) -> dict[str, CameraState]:
+        return {**self.cams, **self.pool}
+
+    def _to_pool(self, cam: Camera) -> None:
+        self.pool[f"SN {cam.serial}"] = CameraState(target=None, camera=cam, expected=None,
+                                                    assigned="unknown")
+
     def _cam(self, body: dict) -> CameraState:
         name = body.get("camera")
-        if name not in self.cams:
+        cs = self._all().get(name)
+        if cs is None:
             raise ApiError(f"unknown camera {name!r}")
-        return self.cams[name]
+        return cs
+
+    @staticmethod
+    def _label(cs: CameraState) -> str:
+        return cs.target.name if cs.target else f"SN {cs.camera.serial}"
 
     @staticmethod
     def _polygon(body: dict, shape: tuple[int, int]) -> Polygon | None:
@@ -96,10 +121,15 @@ class App:
         if poly is None and (body.get("auto") or cs.polygon is None):
             poly = detect_gray_card(cs.frame)
         cs.polygon = poly or cs.polygon
-        result = analyze(cs.frame, cs.polygon, cs.target, self.cfg.analysis)
-        cs.last_passed = result.passed
-        out = {"camera": cs.target.name, "polygon": [list(p) for p in cs.polygon],
-               "result": result.to_dict(), "source": cs.source,
+        if cs.target is None:   # unknown position: statistics only
+            stats = compute_stats(cs.frame, cs.polygon, self.cfg.analysis.saturation_level)
+            result_dict = {"passed": None, "stats": asdict(stats), "checks": []}
+        else:
+            result = analyze(cs.frame, cs.polygon, cs.target, self.cfg.analysis)
+            cs.last_passed = result.passed
+            result_dict = result.to_dict()
+        out = {"camera": self._label(cs), "polygon": [list(p) for p in cs.polygon],
+               "result": result_dict, "source": cs.source,
                "width": int(cs.frame.shape[1]), "height": int(cs.frame.shape[0])}
         if with_image:
             buf = io.BytesIO()
@@ -112,9 +142,13 @@ class App:
         cams = []
         for name, cs in self.cams.items():
             t = cs.target
+            expected_serial = (cs.expected or {}).get("serial_number")
+            own = cs.camera is not None and (self.mode == "live" or cs.assigned == "manual")
+            serial = cs.camera.serial if own else expected_serial
             cams.append({
                 "name": name, "position": t.position,
-                "serial": (cs.expected or {}).get("serial_number"),
+                "serial": serial, "expected_serial": expected_serial,
+                "assigned": cs.assigned if cs.camera is not None else None,
                 "available": cs.camera is not None,
                 "targets": {"histogram_mean": list(t.histogram_mean),
                             "histogram_std_max": t.histogram_std_max},
@@ -123,6 +157,10 @@ class App:
                              "ir_filter": t.ir_filter},
                 "saved": cs.saved, "last_passed": cs.last_passed,
             })
+        for key, cs in self.pool.items():
+            cams.append({"name": key, "position": None, "serial": cs.camera.serial,
+                         "expected_serial": None, "assigned": "unknown", "available": True,
+                         "targets": None, "hardware": None, "saved": [], "last_passed": None})
         return {"app_version": __version__, "rig": self.rig, "mode": self.mode,
                 "canopy": self.canopy_info,
                 "limits": {"mode_mean_max_diff": self.cfg.analysis.mode_mean_max_diff,
@@ -133,7 +171,7 @@ class App:
     def _release_others(self, cs: CameraState) -> None:
         """Close the other live cameras, so a changed TriggerMode is restored as
         soon as the operator moves on."""
-        for other in self.cams.values():
+        for other in self._all().values():
             if other is not cs and getattr(other.camera, "is_open", False):
                 with other.lock:
                     other.camera.close()
@@ -141,7 +179,7 @@ class App:
     def grab(self, body: dict) -> dict:
         cs = self._cam(body)
         if cs.camera is None:
-            raise ApiError(f"no camera available for {cs.target.name}", 409)
+            raise ApiError(f"no camera available for {self._label(cs)}", 409)
         self._release_others(cs)
         with cs.lock:
             try:
@@ -164,9 +202,56 @@ class App:
             self._release_others(cs)
         with cs.lock:
             live = cs.camera.read_settings() if cs.camera is not None else None
-        warnings = check_settings(cs.expected, live, self.cfg.camera_rules)
-        return {"camera": cs.target.name, "expected": cs.expected, "live": live,
-                "warnings": [x.to_dict() for x in warnings]}
+        warnings = [x.to_dict() for x in check_settings(cs.expected, live, self.cfg.camera_rules)]
+        exp_serial = (cs.expected or {}).get("serial_number")
+        if cs.assigned == "manual" and exp_serial and str(exp_serial) != str(cs.camera.serial):
+            warnings.insert(0, {"source": "assignment", "field": "serial_number",
+                                "message": f"Canopy lists camera {exp_serial} for this position, "
+                                           f"but camera {cs.camera.serial} was assigned by hand."})
+        if cs.target is None:
+            warnings.insert(0, {"source": "info", "field": "position",
+                                "message": "Position unknown: assign this camera to Face, Side "
+                                           "or Front to check it against its targets."})
+        return {"camera": self._label(cs), "expected": cs.expected, "live": live,
+                "warnings": warnings}
+
+    def assign(self, body: dict) -> dict:
+        """Move a camera to a position (or back to the pool with position null).
+        A camera already in that position goes back to the pool."""
+        key, position = body.get("camera"), body.get("position")
+        with self._assign_lock:
+            src = self._cam(body)
+            cam = src.camera
+            if cam is None:
+                raise ApiError(f"{key} has no camera to assign", 409)
+            if position is None:
+                if src.target is None:
+                    return self.state()
+                self._to_pool(cam)
+                self._reset(src, camera=None)
+                return self.state()
+            dst = self.cams.get(position)
+            if dst is None:
+                raise ApiError(f"unknown position {position!r}")
+            if dst is src:
+                return self.state()
+            if dst.camera is not None:
+                self._to_pool(dst.camera)
+            self._reset(dst, camera=cam, assigned="manual")
+            if src.target is None:
+                self.pool.pop(key, None)
+            else:
+                self._reset(src, camera=None)
+        return self.state()
+
+    @staticmethod
+    def _reset(cs: CameraState, camera: Camera | None, assigned: str | None = None) -> None:
+        with cs.lock:
+            cs.camera = camera
+            cs.frame = cs.polygon = cs.source = None
+            cs.last_passed = None
+            if assigned:
+                cs.assigned = assigned
 
     def next_file(self, body: dict) -> dict:
         cs = self._cam(body)
@@ -179,6 +264,8 @@ class App:
 
     def save(self, body: dict) -> dict:
         cs = self._cam(body)
+        if cs.target is None:
+            raise ApiError("assign this camera to Face, Side or Front before saving", 409)
         with cs.lock:
             if cs.frame is None:
                 raise ApiError("no frame to save")
@@ -191,19 +278,21 @@ class App:
                                canopy_settings=cs.expected,
                                canopy_info={k: v for k, v in self.canopy_info.items()
                                             if k in ('environment', 'defaults_source', 'error')},
+                               assignment={"how": cs.assigned,
+                                           "serial": getattr(cs.camera, "serial", None)},
                                warnings=[x.message for x in warnings if x.source != "info"])
             cs.saved.append(str(path))
             cs.last_passed = result.passed
         return {"camera": cs.target.name, "path": str(path), "passed": result.passed}
 
     def close(self) -> None:
-        for cs in self.cams.values():
+        for cs in self._all().values():
             if cs.camera is not None:
                 cs.camera.close()
 
 
 ROUTES = {"/api/grab": App.grab, "/api/analyze": App.analyze, "/api/settings": App.settings,
-          "/api/next": App.next_file, "/api/save": App.save}
+          "/api/next": App.next_file, "/api/save": App.save, "/api/assign": App.assign}
 
 
 def make_handler(app: App):
