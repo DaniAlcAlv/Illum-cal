@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>illum-cal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #fff; --ink: #1d2330; --muted: #6b7280; --line: #e2e5ea;
+    --pass: #15803d; --pass-bg: #e7f6ec; --fail: #b91c1c; --fail-bg: #fdecec;
+    --warn: #a16207; --warn-bg: #fdf6e3; --accent: #2563eb; --poly: #ff3b30;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; }
+  header .meta { color: var(--muted); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--line); color: var(--ink); }
+  .badge.offline { background: var(--warn-bg); color: var(--warn); }
+  main { display: grid; grid-template-columns: 260px minmax(0, 1fr) 360px; gap: 16px; padding: 16px 20px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  .panel + .panel { margin-top: 16px; }
+
+  .cams button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 10px; margin-bottom: 6px;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; text-align: left; font: inherit; }
+  .cams button.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .cams button:disabled { opacity: .5; cursor: not-allowed; }
+  .cams .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
+  .cams .dot.pass { background: var(--pass); } .cams .dot.fail { background: var(--fail); }
+  .cams .name { font-weight: 600; }
+  .cams .sub { color: var(--muted); font-size: 12px; }
+  .cams .saved { margin-left: auto; font-size: 12px; color: var(--pass); }
+
+  dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; } dl.kv .sub { color: var(--muted); font-size: 12px; }
+  ul.warn { list-style: none; padding: 0; margin: 0; }
+  ul.warn li { padding: 6px 8px; border-radius: 4px; margin-bottom: 6px; background: var(--warn-bg); color: var(--warn); font-size: 13px; }
+  ul.warn li.info { background: var(--bg); color: var(--muted); }
+  ul.warn li.ok { background: var(--pass-bg); color: var(--pass); }
+
+  .stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; }
+  .stage canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+  .toolbar button { padding: 7px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font: inherit; cursor: pointer; }
+  .toolbar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .toolbar button:disabled { opacity: .5; cursor: not-allowed; }
+  .toolbar .src { margin-left: auto; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  .verdict { font-size: 28px; font-weight: 700; text-align: center; padding: 14px; border-radius: 6px; background: var(--bg); color: var(--muted); }
+  .verdict.pass { background: var(--pass-bg); color: var(--pass); } .verdict.fail { background: var(--fail-bg); color: var(--fail); }
+  table.checks { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  table.checks td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: top; }
+  table.checks td.v { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  table.checks td.lim { color: var(--muted); white-space: nowrap; }
+  table.checks tr.bad td.v { color: var(--fail); } table.checks tr.good td.v { color: var(--pass); }
+  table.checks .reason { display: block; color: var(--fail); font-size: 12px; }
+  #hist { width: 100%; height: auto; display: block; margin-top: 12px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
+    padding: 10px 16px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80vw; }
+  .toast.show { opacity: 1; }
+  .err { color: var(--fail); }
+</style>
+</head>
+<body>
+<header>
+  <h1>illum-cal</h1>
+  <span class="meta" id="rig">…</span>
+  <span class="badge" id="mode"></span>
+  <span class="meta" id="canopy"></span>
+</header>
+
+<main>
+  <section>
+    <div class="panel">
+      <h2>Cameras</h2>
+      <div class="cams" id="cams"></div>
+    </div>
+    <div class="panel">
+      <h2>Setup</h2>
+      <dl class="kv" id="hw"></dl>
+    </div>
+    <div class="panel">
+      <h2>Camera settings</h2>
+      <ul class="warn" id="warnings"><li class="info">Select a camera.</li></ul>
+      <dl class="kv" id="expected" style="margin-top:10px"></dl>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="stage"><canvas id="view" width="720" height="540"></canvas></div>
+    <div class="toolbar">
+      <button id="live" class="primary">▶ Live</button>
+      <button id="auto">Auto-detect card</button>
+      <button id="next" hidden>Next image</button>
+      <span class="src" id="src"></span>
+    </div>
+    <div class="hint">Drag the red corners to adjust the gray-card area. Adjust the aperture or the IR light while live, until all checks pass.</div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="verdict" id="verdict">—</div>
+      <table class="checks" id="checks"></table>
+      <canvas id="hist" width="680" height="340"></canvas>
+    </div>
+    <div class="panel">
+      <div class="toolbar" style="margin-top:0">
+        <button id="save">Save</button>
+        <button id="saveNext" class="primary">Save &amp; next camera</button>
+      </div>
+      <div class="hint" id="saved">Nothing saved yet.</div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let S = null;            // /api/state
+let cam = null;          // selected camera name
+let polygon = null;      // [[x,y],...] in image pixels
+let last = null;         // last analysis reply
+let live = false, busy = false, dragging = -1;
+const img = new Image();
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3500); }
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "—" : Number(v).toFixed(d);
+
+// ---------- state & camera list ----------
+async function loadState() {
+  S = await api("/api/state");
+  $("rig").textContent = S.rig;
+  $("mode").textContent = S.mode === "offline" ? "offline images" : "live cameras";
+  $("mode").className = "badge " + (S.mode === "offline" ? "offline" : "");
+  const c = S.canopy || {};
+  $("canopy").innerHTML = c.error ? `<span class="err">Canopy: ${esc(c.error)}</span>`
+    : `Canopy ${esc(c.environment || "")} · defaults: ${esc(c.defaults_source || "—")}`;
+  renderCams();
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
+function renderCams() {
+  $("cams").innerHTML = "";
+  for (const c of S.cameras) {
+    const b = document.createElement("button");
+    b.disabled = !c.available;
+    b.className = c.name === cam ? "active" : "";
+    const dot = c.last_passed === true ? "pass" : c.last_passed === false ? "fail" : "";
+    b.innerHTML = `<span class="dot ${dot}"></span><span><span class="name">${esc(c.position)}</span><br>
+      <span class="sub">${esc(c.name)} · ${c.serial ? "SN " + esc(c.serial) : "no serial"}</span></span>
+      ${c.saved.length ? `<span class="saved">✓ saved${c.saved.length > 1 ? " ×" + c.saved.length : ""}</span>` : ""}`;
+    b.onclick = () => select(c.name);
+    $("cams").appendChild(b);
+  }
+}
+const camInfo = () => S.cameras.find(c => c.name === cam);
+
+async function select(name) {
+  cam = name; polygon = null; last = null;
+  renderCams();
+  const c = camInfo(), h = c.hardware, t = c.targets;
+  $("hw").innerHTML = [
+    ["Lens", h.lens], ["Aperture", h.aperture],
+    ["Focus", h.focus_range_m ? `${h.focus_range_m[0]}–${h.focus_range_m[1]} m` : null],
+    ["IR filter", h.ir_filter === null ? null : (h.ir_filter ? "yes" : "no")],
+    ["Target mean", `${t.histogram_mean[0]}–${t.histogram_mean[1]}`],
+    ["Target std", `< ${t.histogram_std_max}`],
+  ].filter(r => r[1] != null).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
+  $("next").hidden = S.mode !== "offline";
+  await grab({ auto: true });
+  loadSettings();   // after the first grab: it may have switched TriggerMode
+}
+
+async function loadSettings() {
+  try {
+    const r = await api("/api/settings", { camera: cam });
+    const ws = r.warnings;
+    $("warnings").innerHTML = ws.length === 0 ? `<li class="ok">Camera matches Canopy and the doc's rules.</li>`
+      : ws.map(w => `<li class="${w.source === "info" ? "info" : ""}">${esc(w.message)}</li>`).join("");
+    const e = r.expected, l = r.live || {};
+    const row = (k, label, unit = "") => e && e[k] !== undefined ?
+      `<dt>${label}</dt><dd>${esc(e[k] ?? "off")}${unit}${l[k] !== undefined ? ` <span class="sub">(camera ${esc(l[k])})</span>` : ""}</dd>` : "";
+    $("expected").innerHTML = e ? `<dt style="grid-column:1/-1">Expected (Canopy)</dt>` +
+      row("exposure", "Exposure", " µs") + row("gain", "Gain") + row("gamma", "Gamma") + row("binning", "Binning") : "";
+  } catch (e) { $("warnings").innerHTML = `<li>${esc(e.message)}</li>`; }
+}
+
+// ---------- grab / analyze ----------
+async function grab(extra = {}) {
+  if (!cam || busy) return;
+  busy = true;
+  try {
+    const r = await api("/api/grab", { camera: cam, polygon: extra.auto ? null : polygon, ...extra });
+    show(r);
+  } catch (e) { toast(e.message); setLive(false); }
+  finally { busy = false; }
+}
+async function reanalyze() {
+  if (!cam || !last) return;
+  try { show(await api("/api/analyze", { camera: cam, polygon })); } catch (e) { toast(e.message); }
+}
+function show(r) {
+  last = r;
+  if (dragging < 0) polygon = r.polygon;
+  $("src").textContent = r.source || "";
+  $("src").title = r.source || "";
+  if (r.image) { img.onload = draw; img.src = r.image; } else draw();
+  renderResult(r.result);
+  const c = camInfo(); if (c) { c.last_passed = r.result.passed; }
+  renderCams();
+}
+
+const LABELS = { mean: "Mean", std: "Std dev", mode_mean_diff: "|mode − mean|", saturation: "Saturated" };
+function renderResult(res) {
+  const v = $("verdict");
+  v.textContent = res.passed ? "PASS" : "FAIL";
+  v.className = "verdict " + (res.passed ? "pass" : "fail");
+  $("checks").innerHTML = res.checks.map(c => {
+    const val = c.name === "saturation" ? (100 * c.value).toFixed(2) + " %" : fmt(c.value);
+    const lim = c.name === "saturation" ? c.limit.replace(/[\d.]+$/, m => (100 * m).toFixed(1) + " %") : c.limit;
+    return `<tr class="${c.passed ? "good" : "bad"}"><td>${LABELS[c.name] || c.name}
+      ${c.passed ? "" : `<span class="reason">${esc(c.reason)}</span>`}</td>
+      <td class="v">${val}</td><td class="lim">${esc(lim)}</td></tr>`;
+  }).join("") + `<tr><td>Mode</td><td class="v">${res.stats.mode}</td><td class="lim">${res.stats.n_pixels.toLocaleString()} px</td></tr>`;
+  drawHist(res.stats);
+}
+
+// ---------- drawing ----------
+const view = $("view"), ctx = view.getContext("2d");
+function draw() {
+  if (!last) return;
+  if (view.width !== last.width) { view.width = last.width; view.height = last.height; }
+  ctx.drawImage(img, 0, 0, view.width, view.height);
+  if (!polygon) return;
+  const lw = Math.max(2, view.width / 300);
+  ctx.lineWidth = lw; ctx.strokeStyle = "#ff3b30"; ctx.fillStyle = "rgba(255,59,48,.08)";
+  ctx.beginPath(); polygon.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  for (const [x, y] of polygon) {
+    ctx.beginPath(); ctx.arc(x, y, lw * 3.5, 0, 2 * Math.PI);
+    ctx.fillStyle = "#fff"; ctx.fill(); ctx.stroke();
+  }
+}
+function drawHist(s) {
+  const c = $("hist"), g = c.getContext("2d"), W = c.width, H = c.height, pad = 34, padR = 22;
+  g.clearRect(0, 0, W, H);
+  const t = camInfo().targets, max = Math.max(...s.histogram) || 1, xs = v => pad + (W - pad - padR) * v / 255;
+  g.fillStyle = "rgba(21,128,61,.14)";
+  g.fillRect(xs(t.histogram_mean[0]), 6, xs(t.histogram_mean[1]) - xs(t.histogram_mean[0]), H - pad - 6);
+  g.fillStyle = "#4b5563";
+  const bw = (W - pad - padR) / 256;
+  s.histogram.forEach((n, i) => { const h = (H - pad - 8) * n / max; g.fillRect(xs(i), H - pad - h, Math.max(1, bw), h); });
+  const line = (v, col, dash) => { g.strokeStyle = col; g.lineWidth = 2; g.setLineDash(dash); g.beginPath(); g.moveTo(xs(v), 6); g.lineTo(xs(v), H - pad); g.stroke(); g.setLineDash([]); };
+  line(s.mean, "#2563eb", []); line(s.mode, "#d97706", [6, 4]);
+  g.fillStyle = "#6b7280"; g.font = "22px system-ui"; g.textAlign = "center";
+  for (const v of [0, 64, 128, 192, 255]) g.fillText(v, xs(v), H - 4);
+  g.textAlign = "left"; g.fillStyle = "#2563eb"; g.font = "24px system-ui"; g.fillText(`mean ${fmt(s.mean)}`, pad + 6, 28);
+  g.fillStyle = "#d97706"; g.fillText(`mode ${s.mode}`, pad + 6, 56);
+}
+
+// ---------- polygon editing ----------
+function toImg(ev) {
+  const r = view.getBoundingClientRect();
+  return [(ev.clientX - r.left) * view.width / r.width, (ev.clientY - r.top) * view.height / r.height];
+}
+view.addEventListener("pointerdown", ev => {
+  if (!polygon) return;
+  const [x, y] = toImg(ev), tol = 18 * view.width / view.getBoundingClientRect().width;
+  let best = -1, bd = tol;
+  polygon.forEach(([px, py], i) => { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = i; } });
+  if (best >= 0) { dragging = best; view.setPointerCapture(ev.pointerId); }
+});
+view.addEventListener("pointermove", ev => {
+  if (dragging < 0) return;
+  const [x, y] = toImg(ev);
+  polygon[dragging] = [Math.min(Math.max(x, 0), view.width - 1), Math.min(Math.max(y, 0), view.height - 1)];
+  draw();
+});
+view.addEventListener("pointerup", () => { if (dragging >= 0) { dragging = -1; if (!live) reanalyze(); } });
+
+// ---------- controls ----------
+function setLive(on) {
+  live = on;
+  $("live").textContent = on ? "❚❚ Pause" : "▶ Live";
+  if (on) loop();
+}
+async function loop() {
+  while (live) {
+    const t0 = performance.now();
+    await grab();
+    await new Promise(r => setTimeout(r, Math.max(0, 250 - (performance.now() - t0))));
+  }
+}
+$("live").onclick = () => cam && setLive(!live);
+$("auto").onclick = async () => { polygon = null; if (live) { await grab({ auto: true }); } else { try { show(await api("/api/analyze", { camera: cam, auto: true })); } catch (e) { toast(e.message); } } };
+$("next").onclick = async () => { polygon = null; try { show(await api("/api/next", { camera: cam })); } catch (e) { toast(e.message); } };
+
+async function save(goNext) {
+  if (!cam || !last) return toast("Nothing to save yet.");
+  try {
+    const r = await api("/api/save", { camera: cam, polygon });
+    const c = camInfo(); c.saved.push(r.path); c.last_passed = r.passed;
+    $("saved").textContent = `Saved ${r.passed ? "PASS" : "FAIL"}: ${r.path}`;
+    toast(`Saved ${c.position} (${r.passed ? "PASS" : "FAIL"})`);
+    renderCams();
+    if (goNext) {
+      const avail = S.cameras.filter(x => x.available), i = avail.findIndex(x => x.name === cam);
+      const nxt = avail.slice(i + 1).find(x => !x.saved.length) || avail.find(x => !x.saved.length);
+      if (nxt) await select(nxt.name); else toast("All cameras saved.");
+    }
+  } catch (e) { toast(e.message); }
+}
+$("save").onclick = () => save(false);
+$("saveNext").onclick = () => save(true);
+
+loadState().then(() => { const first = S.cameras.find(c => c.available); if (first) select(first.name); })
+  .catch(e => { document.body.insertAdjacentHTML("afterbegin", `<p class="err" style="padding:20px">${esc(e.message)}</p>`); });
+</script>
+</body>
+</html>

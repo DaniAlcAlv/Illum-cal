@@ -1,0 +1,38 @@
+[project]
+name = "illum-cal"
+version = "0.1.0"
+description = "IR illumination and camera calibration (gray-card histogram) for VR-Foraging rigs"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pillow",
+    "pyyaml",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# Fills camera settings Canopy does not set (same defaults Bonsai applies).
+# Must match config canopy.model_package.
+model = ["aind-behavior-vr-foraging==1.3.7"]
+# Live cameras: loads the installed Spinnaker 1.29 .NET API (SpinnakerNET_v140.dll).
+live = ["pythonnet>=3.0"]
+
+[project.scripts]
+illum-cal = "illum_cal.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# Modules live directly in src/ and are imported as `illum_cal`.
+[tool.setuptools]
+packages = ["illum_cal"]
+package-dir = { "illum_cal" = "src" }
+
+[tool.setuptools.package-data]
+illum_cal = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

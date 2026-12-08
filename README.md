@@ -1,0 +1,133 @@
+# illum-cal
+
+Checks the IR illumination and camera setup on VR-Foraging rigs. It measures the histogram of a gray card in each camera's image and compares it with the targets for that camera.
+
+It automates the manual procedure (SpinView → save .bmp → ImageJ polygon → histogram → compare → adjust → repeat): it finds the gray card, computes the statistics, and says PASS or FAIL with a reason.
+
+> **Status:** everything is built. Live capture is tested against the real SDK 1.29 and a simulated camera, but not yet on a rig with real cameras.
+
+## Install
+
+Requires Python 3.12 on Windows.
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv -e ".[dev,model,live]"
+```
+
+The `model` extra installs `aind-behavior-vr-foraging==1.3.7`. It fills in the camera settings that Canopy doesn't set, using the same defaults Bonsai applies. Without it, those settings come from `camera_rules` in the config. The `live` extra installs pythonnet, which loads the Spinnaker .NET API.
+
+Live capture will use the Spinnaker SDK **1.29.0.5** that is already installed on the rigs (through `SpinnakerNET_v140.dll` and pythonnet). Don't install or upgrade the SDK: Bonsai depends on that version.
+
+## Use
+
+### Browser UI
+
+```powershell
+.venv\Scripts\illum-cal serve                               # live cameras of this rig (aibs_rig_id)
+.venv\Scripts\illum-cal serve --images C:\path\to\bmps     # opens http://localhost:8765
+.venv\Scripts\illum-cal serve --images "examples/14B*" --rig FRG.14-B
+```
+
+1. Pick a camera on the left. The page shows its lens, aperture, focus range and targets, plus the settings Canopy expects and any warnings.
+2. The gray card is outlined automatically. Drag the red corners to adjust the outline; **Auto-detect card** resets it.
+3. **▶ Live** keeps grabbing frames (about 4 per second) and updates the histogram and the PASS/FAIL checks. Adjust the aperture or the IR light until every check passes.
+4. **Save & next camera** saves the image, histogram plot and JSON report to `results/` and moves to the next camera that hasn't been saved.
+
+The server listens on `127.0.0.1` only.
+
+- **Live** (default): each camera is opened by the serial number Canopy gives for this rig. `--serial FaceCamera=25354654` overrides a serial. **Close Bonsai and SpinView first**, because only one program can open a camera. Selecting another camera closes the previous one.
+- **Offline** (`--images`): each camera gets the images whose file name contains face, side or front, and **Next image** steps through them.
+
+Other options: `--port`, `--no-browser`, `--no-canopy`.
+
+### Check live camera settings
+
+```powershell
+.venv\Scripts\illum-cal check-settings
+```
+
+This reads every camera's settings and compares them with Canopy and the doc's rules: exposure, auto exposure and auto gain, gain, gamma, binning, pixel format, ADC bit depth and ROI. It changes nothing. The exit code is 1 if there's any warning. A mismatch usually means the camera was power-cycled since Bonsai last applied the Canopy settings.
+
+### Check the rig's cameras in Canopy
+
+```powershell
+.venv\Scripts\illum-cal cameras                  # rig from env var aibs_rig_id
+.venv\Scripts\illum-cal cameras --rig FRG.14-A
+```
+
+```
+FRG.14-A  (Canopy environment dev; defaults from config camera_rules (model package not installed))
+  FaceCamera: serial 25354654  gain 3.0  exposure 1000   [set in Canopy: gain, region_of_interest, serial_number, video_writer]
+  ...
+```
+
+Prints each camera's serial number and expected settings. Fields that Canopy doesn't set come from the `aind-behavior-vr-foraging` model, if that package is installed. Otherwise they come from `camera_rules` in the config, and the first line says so.
+
+### Analyze a gray-card image
+
+```powershell
+.venv\Scripts\illum-cal analyze "C:\path\FRG14B_front.bmp" --camera Front
+.venv\Scripts\illum-cal analyze *.bmp --rig FRG.14-B --save
+```
+
+```
+14B front bef.bmp  [Front]  FAIL  mean=178.0 std=83.9 mode=254 sat=50.84%
+    - mean: 178 (want 90-120) -> too bright: close aperture or lower IR
+    - std: 83.9 (want < 35.0) -> illumination not uniform: check LED position / hotspots
+```
+
+- `--camera` takes `Face`, `Side` or `Front`. Without it, the camera is guessed from the file name.
+- `--polygon "[[x,y],...]"` overrides the automatic gray-card outline.
+- `--save` writes the image, a histogram plot and a JSON report to `results/<rig>/<date>/`. Every attempt is kept.
+- The exit code is 0 if every image passes, 1 if any fails, and 2 for a usage error.
+
+## Checks
+
+The gray card is detected automatically. The statistics are computed only inside its outline, which is shrunk 8% so the card's edges are excluded.
+
+| Check | Limit |
+|---|---|
+| Mean | per camera: Side 90–120, Face 75–110, Front 90–120 |
+| Std dev | per camera: Side < 25, Face < 25, Front < 35 |
+| \|mode − mean\| | < 20 |
+| Saturated pixels (≥ 254) | ≤ 1 % |
+
+The cameras clip at 254, not 255, so pixels at 254 count as saturated.
+
+## Configuration
+
+`config/illum_cal.yaml` holds:
+- the Canopy endpoint and environment (`dev` for now)
+- the camera rules for every camera (exposure 1000 µs, auto exposure and auto gain off, gain ≤ 5, gamma 1)
+- the per-camera targets: lens, aperture, focus range, histogram mean and std dev
+- the analysis limits
+
+## Rules the tool follows
+
+- **Canopy is read only.** The client can only call read tools (`get_config`, `explain_field`, ...), and it refuses any tool the server doesn't mark as read only. The only Canopy data saved is each camera's expected settings, inside its result report.
+- **Camera settings are never changed.** The only node the code can write is `TriggerMode`. Rig cameras are hardware-triggered, and with Bonsai closed there are no triggers. So if a triggered camera gives no frame, TriggerMode is set to Off while capturing, then restored when you switch camera, stop the server or the process exits. The original value is first written to `results/.trigger_restore.json`. If the process is killed, the next run restores it when it opens that camera. Set `capture.trigger_policy: never` to leave TriggerMode alone.
+- **The Spinnaker SDK is used as installed** (1.29.0.5, `SpinnakerNET_v140.dll`). Nothing is installed or upgraded. Only Mono8 cameras are supported, and the pixel format is not changed.
+
+## Develop
+
+```powershell
+.venv\Scripts\python -m pytest
+```
+
+The image tests need the example images in `examples/*.bmp`. They are not in the repo, and the image tests are skipped if they're missing. The Canopy tests use a fake server with made-up data. The Spinnaker tests use a fake SDK, and they check that only TriggerMode is ever written and that it is always restored.
+
+Code is in `src/`, imported as `illum_cal`:
+
+| Module | Job |
+|---|---|
+| `config.py` | loads the config |
+| `roi.py` | detects the gray card |
+| `analysis.py` | computes histogram statistics and pass/fail |
+| `report.py` | saves results |
+| `camera.py` | camera backends (`FileCamera` for offline use) |
+| `canopy.py` | read-only Canopy client |
+| `spinnaker.py` | live cameras (Spinnaker .NET via pythonnet): read settings, grab frames, TriggerMode restore |
+| `settings_check.py` | compares settings: Canopy vs the doc's rules vs the live camera |
+| `server.py`, `static/index.html` | the browser UI (standard-library HTTP server, one HTML page) |
+| `cli.py` | the `illum-cal` command |
