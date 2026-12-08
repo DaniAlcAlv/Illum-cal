@@ -83,11 +83,16 @@ def _parse_serials(items: list[str] | None) -> dict[str, str]:
 
 
 def cmd_serve(args) -> int:
-    from .launch import LaunchError, build_app
+    from .launch import LaunchError, build_app, running_camera_programs
     from .server import serve
 
     cfg = load_config(args.config)
     rig = args.rig or cfg.rig_id()
+    if not args.images:
+        busy = running_camera_programs(cfg)
+        if busy:
+            print(f"Close {', '.join(busy)} first: they hold the cameras.", file=sys.stderr)
+            return 1
     try:
         app, _system = build_app(cfg, rig, images=args.images, unassigned=args.unassigned,
                                  no_canopy=args.no_canopy, serials=_parse_serials(args.serial))

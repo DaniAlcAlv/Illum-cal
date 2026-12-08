@@ -30,6 +30,10 @@ Live capture uses the Spinnaker SDK **1.29.0.5** that is already installed on th
 .venv\Scripts\illum-cal serve --images "examples/14B*" --rig FRG.14-B
 ```
 
+**Without a terminal:** double-click `illum-cal.bat` in the repo folder (or a desktop shortcut to it: right-click it, *Show more options* › *Send to* › *Desktop (create shortcut)*). It runs `illum-cal serve` with the live cameras and opens the page; close the window to stop it. It takes the same options (`illum-cal.bat --images examples --no-canopy`). When something fails the window stays open so you can read the message.
+
+With live cameras, `serve` refuses to start while a program in `capture.camera_programs` (config) is running, as the clabe workflow does.
+
 1. Pick a camera on the left. The page shows its lens, aperture, focus range and targets, plus the settings Canopy expects and any warnings.
 2. The gray card is outlined automatically. Drag the red corners to adjust the outline; **Auto-detect card** resets it.
 3. **▶ Live** keeps grabbing frames (about 4 per second) and updates the histogram and the PASS/FAIL checks. Adjust the aperture or the IR light until every check passes.

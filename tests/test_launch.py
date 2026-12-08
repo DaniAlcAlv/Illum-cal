@@ -73,3 +73,13 @@ def test_swapping_a_camera_resets_its_saved_result(tmp_path):
     assert app.summary()["positions"]["Front"]["passed"] is not None
     app.assign({"camera": pool[1], "position": "FrontCamera"})   # swap
     assert app.summary()["positions"]["Front"]["passed"] is None
+
+
+def test_serve_refuses_while_camera_program_runs(monkeypatch, capsys):
+    """Live `serve` stops before opening anything while Bonsai or SpinView runs."""
+    from illum_cal import cli, launch
+
+    monkeypatch.setattr(launch, "running_camera_programs", lambda cfg: ["bonsai.exe"])
+    monkeypatch.setattr(launch, "build_app", lambda *a, **k: pytest.fail("build_app called"))
+    assert cli.main(["serve", "--no-browser", "--no-canopy"]) == 1
+    assert "Close bonsai.exe first" in capsys.readouterr().err
